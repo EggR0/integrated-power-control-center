@@ -5,6 +5,10 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      canonical_tag:
+        description: 'Required canonical Integrated Power tag to use for a manual draft build (for example, v0.16.0)'
+        required: true
 
 jobs:
   build-tauri:
@@ -24,7 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: EggR0/integrated-power
-          ref: ${{ github.ref_type == 'tag' && github.ref_name || 'main' }}
+          ref: ${{ github.ref_type == 'tag' && github.ref_name || inputs.canonical_tag }}
           path: canonical
 
       - name: Setup Node.js
@@ -47,7 +51,7 @@ jobs:
 
       - name: Install canonical broker dependencies
         working-directory: canonical/packages/vscode-extension
-        run: pnpm install --ignore-workspace --frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Compile canonical broker package
         working-directory: canonical/packages/vscode-extension
