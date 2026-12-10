@@ -82,4 +82,5 @@ jobs:
           releaseBody: 'See changelog for full release notes.'
           releaseDraft: true
           prerelease: false
+          tauriScript: npx --no-install tauri
           args: ${{ matrix.args }}
