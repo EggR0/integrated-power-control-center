@@ -7,6 +7,8 @@ const { spawn } = require("node:child_process");
 
 const root = path.resolve(__dirname, "..");
 const dist = path.join(root, "dist");
+const sourceMain = fs.readFileSync(path.join(root, "src", "main.js"), "utf8");
+assert(sourceMain.includes('item.window === "weekly" ? "주간 (168h)" : item.window === "5h" ? "5시간" : ""'), "prewarm notification headings must distinguish known windows without mislabeling legacy events");
 const chrome = [
   process.env.CHROME_BIN,
   process.env.CHROME_PATH,
