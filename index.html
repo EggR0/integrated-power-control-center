@@ -16,23 +16,20 @@
         </div>
         <div class="titlebar-center">
           <span class="titlebar-title">IPCC · 통신 통합 관제소</span>
-          <span id="broker-footer" class="titlebar-version-badge">v0.16.0 · loopback 37241</span>
+          <span id="broker-footer" class="titlebar-version-badge">v0.17.0 · loopback 37241</span>
         </div>
         <div class="titlebar-right">
-          <span id="titlebar-broker-status" class="titlebar-status-text">
-            <span class="pulse-dot-emerald"></span> REST 127.0.0.1:37241
-          </span>
-          <span class="titlebar-divider">|</span>
-          <span id="titlebar-gpu-status" class="titlebar-gpu-text">RTX 3090 Ready</span>
+          <button id="nav-settings" class="nav-link page-header-control" type="button" data-section="settings" aria-label="설정" title="설정">⚙</button>
         </div>
       </div>
 
       <!-- Top Floating Liquid Glass Omni-Command / Status Capsule Bar -->
       <header class="topbar-liquid-capsule-bar">
         <div class="topbar-capsule-left">
-          <div class="liquid-capsule connection-badge">
+          <div id="connection-badge" class="liquid-capsule connection-badge">
             <span id="connection-dot" class="connection-dot offline"></span>
             <span id="connection-label">브로커 확인 중…</span>
+            <button id="broker-restart-btn" class="connection-restart-btn apple-tactile" type="button" title="브로커 재시작" aria-label="브로커 재시작" hidden>↻</button>
           </div>
           <!-- Inactive active-agent-capsule (removed per user request)
           <div id="active-agent-capsule" class="liquid-capsule active-agent-pill">
@@ -41,12 +38,6 @@
           </div>
           -->
         </div>
-
-        <form id="omni-command-form" class="liquid-capsule omni-command-form">
-          <div class="omni-icon-box">✦</div>
-          <input id="command-input" type="text" placeholder="할 일 추가 또는 에이전트에게 지시... (Enter로 등록)" />
-          <button type="submit" class="apple-tactile omni-submit-btn">지시</button>
-        </form>
 
         <div class="topbar-capsule-right">
           <!-- Inactive IDE Workspace Selector (commented out per user request)
@@ -79,60 +70,39 @@
             <p id="page-eyebrow" class="eyebrow">AI 쿼터 및 토큰 실시간 관제</p>
             <h1 id="page-title">AI 모델 쿼터 현황 및 리셋 주기</h1>
           </div>
-        </div>
+        <div class="page-header-actions"><button id="nav-tokens" class="nav-link page-header-control" type="button" data-section="tokens" aria-label="토큰·작업으로 돌아가기" title="뒤로">←</button></div></div>
 
         <!-- ============================================== -->
         <!-- VIEW 1: TOKEN STATUS (DEFAULT VIEW)            -->
         <!-- ============================================== -->
         <section id="view-tokens" class="view-section active">
-          <!-- Quick Status & Alert Banner -->
-          <div class="token-header-banner card liquid-card">
-            <div class="banner-left">
-              <span class="pulse-icon">⚡</span>
-              <div>
-                <h2>AI 모델 실시간 쿼터 & 토큰 상태</h2>
-                <p id="token-last-updated" class="muted">동기화 대기 중…</p>
-                <div id="token-capacity-summary" class="token-capacity-summary" style="display: none;"></div>
-              </div>
-            </div>
-            <div class="banner-right">
+          <details id="token-details" class="token-details" open><summary>쿼터 상세 보기</summary>
+<div class="banner-right">
               <div class="token-banner-item">
                 <span class="banner-label">작업 라우팅 권고</span>
-                <span id="task-routing-badge" class="task-routing-pill normal">Normal (정상)</span>
-              </div>
-              <div class="token-banner-item">
-                <span class="banner-label">100% 완충 알림</span>
-                <label class="switch-toggle" title="토큰이 100% 충전되면 데스크톱 알림을 받습니다.">
-                  <input type="checkbox" id="token-notify-quick-toggle" checked />
-                  <span class="slider round"></span>
-                </label>
+                <span id="task-routing-badge" class="task-routing-pill unknown">확인 중</span>
               </div>
               <button id="token-refresh-btn" style="display:none;" aria-hidden="true"></button>
-              <button id="provider-visibility-reset" class="button apple-tactile" title="접힌 제공자 블록을 모두 다시 펼치기">모두 펼치기</button>
+              <button id="token-layout-reset-btn" class="button secondary apple-tactile" type="button" title="토큰 카드 위치와 크기를 기본값으로 되돌리기" hidden>배치 초기화</button>
+              <button id="provider-visibility-reset" class="button apple-tactile" title="숨긴 쿼터 카드와 영역을 모두 다시 표시">모두 표시</button>
             </div>
-          </div>
-
-          <!-- Account & Provider Selector (Multi-Account + GCP agya) -->
-          <div class="account-selector-bar card liquid-card" id="account-selector-bar" style="display: none;">
+<div class="account-selector-bar card liquid-card" id="account-selector-bar" style="display: none;">
             <span class="account-selector-label">공급원:</span>
             <div id="account-pill-container" class="account-pill-container"></div>
-          </div>
-
-          <!-- Provider-Grouped Capacity & Token Grid -->
-          <div class="token-providers-grid">
-            <!-- Group 1: Antigravity IDE -->
+          </div><div class="token-providers-grid">
+            <!-- Group 1: Antigravity Account Slot 1 -->
             <div class="card provider-card liquid-card" id="provider-antigravity" data-provider="antigravity">
               <div class="provider-header">
-                <span class="provider-pill" id="antigravity-provider-pill">Antigravity IDE</span>
+                <span class="provider-pill" id="antigravity-provider-pill">Antigravity</span>
                 <span class="account-email-tag" id="antigravity-account-email" style="display: none;"></span>
                 <span class="provider-state-tag" id="antigravity-provider-state-tag">Idle</span>
                 <button class="prewarm-settings-btn apple-tactile" data-prewarm-target="antigravity" title="프리웜 설정">⚙ 프리웜</button>
-                <button class="provider-toggle apple-tactile" data-provider="antigravity" title="블록 접기/펼치기">접기</button>
+                <button class="provider-toggle apple-tactile" data-provider="antigravity" title="이 쿼터 카드 숨기기">숨기기</button>
               </div>
               <div class="provider-models">
                 <div id="antigravity-account-error" class="account-error-banner" style="display: none;"></div>
                 <!-- Gemini -->
-                <div class="model-block">
+                <div class="model-block" data-model-group="gemini">
                   <div class="model-name-row">
                     <h4>Gemini</h4>
                     <button id="prewarm-gemini-5h" class="prewarm-action apple-tactile" type="button" data-prewarm-window="antigravity" data-window-id="gemini-5h"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
@@ -151,14 +121,17 @@
                       <span class="window-name">Weekly</span>
                       <span id="label-gemini-weekly" class="window-val">--% remaining</span>
                     </div>
-                    <p id="reset-gemini-weekly" class="window-countdown">· Waiting for quota</p>
+                    <div class="quota-window-footer">
+                      <p id="reset-gemini-weekly" class="window-countdown">· Waiting for quota</p>
+                      <button id="prewarm-gemini-weekly" class="prewarm-action apple-tactile" type="button" data-prewarm-window="antigravity" data-window-id="gemini-weekly"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
+                    </div>
                     <div class="progress-track"><div id="bar-gemini-weekly" class="progress-fill gemini" style="width: 0%;"></div></div>
                     <p id="tokens-gemini-weekly" class="window-tokens"></p>
                   </div>
                 </div>
 
                 <!-- Argon 4 -->
-                <div class="model-block" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
+                <div class="model-block" data-model-group="argon" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
                   <div class="model-name-row">
                     <h4>Gemini 4 Argon</h4>
                     <button id="prewarm-argon-weekly" class="prewarm-action apple-tactile" type="button" data-prewarm-window="argon" data-window-id="argon-weekly"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
@@ -184,7 +157,7 @@
                 </div>
 
                 <!-- Claude -->
-                <div class="model-block" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
+                <div class="model-block" data-model-group="opus" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
                   <div class="model-name-row">
                     <h4>Claude</h4>
                     <button id="prewarm-opus-5h" class="prewarm-action apple-tactile" type="button" data-prewarm-window="opus" data-window-id="opus-5h"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
@@ -203,7 +176,10 @@
                       <span class="window-name">Weekly</span>
                       <span id="label-opus-weekly" class="window-val">--% remaining</span>
                     </div>
-                    <p id="reset-opus-weekly" class="window-countdown">· Waiting for quota</p>
+                    <div class="quota-window-footer">
+                      <p id="reset-opus-weekly" class="window-countdown">· Waiting for quota</p>
+                      <button id="prewarm-opus-weekly" class="prewarm-action apple-tactile" type="button" data-prewarm-window="opus" data-window-id="opus-weekly"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
+                    </div>
                     <div class="progress-track"><div id="bar-opus-weekly" class="progress-fill opus" style="width: 0%;"></div></div>
                     <p id="tokens-opus-weekly" class="window-tokens"></p>
                   </div>
@@ -211,19 +187,19 @@
               </div>
             </div>
 
-            <!-- Group 1B: Antigravity 2.0 -->
-            <div class="card provider-card liquid-card" id="provider-antigravity-2" data-provider="antigravity-2">
+            <!-- Group 1B: Antigravity Account Slot 2 -->
+            <div class="card provider-card liquid-card" id="provider-antigravity-2" data-provider="antigravity-2" data-slot-empty="true" style="display: none;">
               <div class="provider-header">
-                <span class="provider-pill" id="antigravity-2-provider-pill">Antigravity 2.0</span>
+                <span class="provider-pill" id="antigravity-2-provider-pill">Antigravity</span>
                 <span class="account-email-tag" id="antigravity-2-account-email" style="display: none;"></span>
                 <span class="provider-state-tag" id="antigravity-2-provider-state-tag">Idle</span>
                 <button class="prewarm-settings-btn apple-tactile" data-prewarm-target="antigravity-2" title="프리웜 설정">⚙ 프리웜</button>
-                <button class="provider-toggle apple-tactile" data-provider="antigravity-2" title="블록 접기/펼치기">접기</button>
+                <button class="provider-toggle apple-tactile" data-provider="antigravity-2" title="이 쿼터 카드 숨기기">숨기기</button>
               </div>
               <div class="provider-models">
                 <div id="antigravity-2-account-error" class="account-error-banner" style="display: none;"></div>
                 <!-- Gemini -->
-                <div class="model-block">
+                <div class="model-block" data-model-group="gemini">
                   <div class="model-name-row">
                     <h4>Gemini</h4>
                     <button id="prewarm-agy2-gemini-5h" class="prewarm-action apple-tactile" type="button" data-account-prewarm="antigravity" data-window-id="gemini-5h"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
@@ -242,14 +218,17 @@
                       <span class="window-name">Weekly</span>
                       <span id="label-agy2-gemini-weekly" class="window-val">--% remaining</span>
                     </div>
-                    <p id="reset-agy2-gemini-weekly" class="window-countdown">· Waiting for quota</p>
+                    <div class="quota-window-footer">
+                      <p id="reset-agy2-gemini-weekly" class="window-countdown">· Waiting for quota</p>
+                      <button id="prewarm-agy2-gemini-weekly" class="prewarm-action apple-tactile" type="button" data-account-prewarm="antigravity" data-window-id="gemini-weekly"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
+                    </div>
                     <div class="progress-track"><div id="bar-agy2-gemini-weekly" class="progress-fill gemini" style="width: 0%;"></div></div>
                     <p id="tokens-agy2-gemini-weekly" class="window-tokens"></p>
                   </div>
                 </div>
 
                 <!-- Argon 4 -->
-                <div class="model-block" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
+                <div class="model-block" data-model-group="argon" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
                   <div class="model-name-row">
                     <h4>Gemini 4 Argon</h4>
                     <button id="prewarm-agy2-argon-weekly" class="prewarm-action apple-tactile" type="button" data-account-prewarm="argon" data-window-id="argon-weekly"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
@@ -275,7 +254,7 @@
                 </div>
 
                 <!-- Claude -->
-                <div class="model-block" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
+                <div class="model-block" data-model-group="opus" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
                   <div class="model-name-row">
                     <h4>Claude</h4>
                     <button id="prewarm-agy2-opus-5h" class="prewarm-action apple-tactile" type="button" data-account-prewarm="opus" data-window-id="opus-5h"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
@@ -294,7 +273,10 @@
                       <span class="window-name">Weekly</span>
                       <span id="label-agy2-opus-weekly" class="window-val">--% remaining</span>
                     </div>
-                    <p id="reset-agy2-opus-weekly" class="window-countdown">· Waiting for quota</p>
+                    <div class="quota-window-footer">
+                      <p id="reset-agy2-opus-weekly" class="window-countdown">· Waiting for quota</p>
+                      <button id="prewarm-agy2-opus-weekly" class="prewarm-action apple-tactile" type="button" data-account-prewarm="opus" data-window-id="opus-weekly"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
+                    </div>
                     <div class="progress-track"><div id="bar-agy2-opus-weekly" class="progress-fill opus" style="width: 0%;"></div></div>
                     <p id="tokens-agy2-opus-weekly" class="window-tokens"></p>
                   </div>
@@ -308,7 +290,7 @@
                 <span class="provider-pill">OpenAI</span>
                 <span id="openai-status-tag" class="provider-state-tag">구독: Plus</span>
                 <button class="prewarm-settings-btn apple-tactile" data-prewarm-target="openai" title="프리웜 설정">⚙ 프리웜</button>
-                <button class="provider-toggle apple-tactile" data-provider="openai" title="블록 접기/펼치기">접기</button>
+                <button class="provider-toggle apple-tactile" data-provider="openai" title="이 쿼터 카드 숨기기">숨기기</button>
               </div>
               <div class="provider-models">
                 <!-- ChatGPT -->
@@ -331,7 +313,10 @@
                       <span class="window-name">Weekly</span>
                       <span id="label-codex-weekly" class="window-val">--% remaining</span>
                     </div>
-                    <p id="reset-codex-weekly" class="window-countdown">· Waiting for quota</p>
+                    <div class="quota-window-footer">
+                      <p id="reset-codex-weekly" class="window-countdown">· Waiting for quota</p>
+                      <button id="prewarm-codex-weekly" class="prewarm-action apple-tactile" type="button" data-prewarm-window="codex" data-window-id="codex-weekly"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
+                    </div>
                     <div class="progress-track"><div id="bar-codex-weekly" class="progress-fill codex" style="width: 0%;"></div></div>
                     <p id="tokens-codex-weekly" class="window-tokens"></p>
                   </div>
@@ -344,7 +329,7 @@
               <div class="provider-header">
                 <span class="provider-pill">Anthropic Claude</span>
                 <span id="claude-status-tag" class="provider-state-tag">No data</span>
-                <button class="provider-toggle apple-tactile" data-provider="claude" title="블록 접기/펼치기">접기</button>
+                <button class="provider-toggle apple-tactile" data-provider="claude" title="이 쿼터 카드 숨기기">숨기기</button>
               </div>
               <div class="provider-models">
                 <div class="model-block">
@@ -381,7 +366,7 @@
               <div class="provider-header">
                 <span class="provider-pill">Local LLM</span>
                 <span id="local-llm-status-tag" class="provider-state-tag">Offline</span>
-                <button class="provider-toggle apple-tactile" data-provider="local" title="블록 접기/펼치기">접기</button>
+                <button class="provider-toggle apple-tactile" data-provider="local" title="이 쿼터 카드 숨기기">숨기기</button>
               </div>
               <div class="provider-models">
                 <div id="gpu-status-container" class="gpu-status-list">
@@ -396,21 +381,210 @@
 
             <!-- Group 5: External providers -->
             <div id="external-providers-host" class="token-providers-grid" style="display:contents;">
-              <button id="external-providers-toggle" class="card external-providers-empty apple-tactile" style="display:none; grid-column:1/-1; text-align:center;">
-                ＋ 외부 쿼터 provider 추가 — 설정 탭에서 HTTP 엔드포인트를 등록하세요
-              </button>
+              <div id="external-providers-empty-row" class="external-providers-empty-row" style="display:none;">
+                <button id="external-providers-toggle" class="card external-providers-empty apple-tactile">
+                  ＋ 외부 쿼터 provider 추가 — 설정 탭에서 HTTP 엔드포인트를 등록하세요
+                </button>
+                <button class="section-hide-btn apple-tactile" type="button" data-hide-section="external-prompt" title="외부 provider 추가 배너 숨기기">숨기기</button>
+              </div>
+            </div>
+          </div></details>
+
+          <div id="token-providers-removed-empty" class="token-providers-removed-empty card liquid-card" role="status" aria-live="polite" hidden>
+            <span>표시할 토큰 카드가 없습니다.</span>
+            <div class="section-heading-actions">
+              <button id="token-card-empty-restore-all" class="button primary compact-btn apple-tactile" type="button">모두 표시</button>
+              <button id="token-card-empty-settings-link" class="button secondary compact-btn apple-tactile" type="button">설정에서 카드 복원</button>
             </div>
           </div>
-
-          <!-- Local LLM Benchmark & Execution History -->
-          <div class="card local-metrics-card liquid-card" style="margin-top: 16px;">
-            <div class="section-heading compact">
+          <div id="hidden-panels-bar" class="hidden-panels-bar card liquid-card" role="region" aria-label="숨긴 항목 복원" hidden></div>
+          <div id="section-token-banner" class="token-header-banner card liquid-card" data-section-block="token-banner">
+            <div class="banner-left">
+              <span class="pulse-icon">⚡</span>
               <div>
-                <p class="eyebrow">Execution Benchmarks</p>
-                <h3>로컬 LLM 성능 벤치마크 및 실행 기록 (.agent-runs)</h3>
+                <p id="token-last-updated" class="muted">동기화 대기 중…</p>
+                <div id="token-capacity-summary" class="token-capacity-summary" style="display: none;"></div>
               </div>
-              <span class="muted" id="local-metrics-summary">기록 확인 중…</span>
             </div>
+            <button class="section-hide-btn apple-tactile" type="button" data-hide-section="token-banner" title="이 영역 숨기기">숨기기</button>
+          </div>
+          <section id="section-home-actions" class="home-action-summary card liquid-card" data-section-block="home-actions" aria-labelledby="home-action-title">
+            <div class="home-action-heading">
+              <div>
+                <h2 id="home-action-title">지금 처리할 일</h2>
+              </div>
+              <div class="section-heading-actions">
+                <a id="workspace-tasks-jump" class="home-task-jump" href="#workspace-tasks" aria-label="작업 입력 및 승인 보기">작업 보기</a>
+                <button class="section-hide-btn apple-tactile" type="button" data-hide-section="home-actions" title="이 영역 숨기기">숨기기</button>
+              </div>
+            </div>
+            <div class="home-action-counts">
+              <div class="home-action-count"><span>승인 대기</span><strong id="stat-approvals">0건</strong></div>
+              <div class="home-action-count"><span>진행·대기 작업</span><strong id="stat-tasks">0건</strong></div>
+              <div class="home-action-count"><span>추가 질문</span><strong id="home-questions-count">0건</strong></div>
+              <div class="home-action-count"><span>실패한 작업</span><strong id="home-failed-count">0건</strong></div>
+            </div>
+          </section>
+          <section id="section-ai-ops-recent" class="card liquid-card ai-ops-recent-card" data-section-block="ai-ops-recent" aria-labelledby="ai-ops-recent-title">
+            <div class="ai-ops-recent-heading">
+              <h2 id="ai-ops-recent-title">최근 감리 결과</h2>
+              <div class="section-heading-actions">
+                <span id="ai-ops-recent-count" class="status-pill available">검토 결과 0건</span>
+                <button class="section-hide-btn apple-tactile" type="button" data-hide-section="ai-ops-recent" title="이 영역 숨기기">숨기기</button>
+              </div>
+            </div>
+            <span class="muted ai-ops-recent-scope">전체 워크스페이스</span>
+            <div id="ai-ops-recent-results" class="ai-ops-recent-results" aria-live="polite">
+              <p class="muted">감리 결과를 불러오는 중…</p>
+            </div>
+          </section>
+          <section id="workspace-tasks" class="workspace-tasks" data-section-block="workspace-tasks" tabindex="-1" aria-label="작업 및 승인"><div class="tasks-layout">
+            <div class="workspace-tasks-header">
+              <span class="eyebrow">작업 및 승인</span>
+              <button class="section-hide-btn apple-tactile" type="button" data-hide-section="workspace-tasks" title="이 영역 숨기기">숨기기</button>
+            </div>
+            <form id="task-ingest-form" class="liquid-capsule task-ingest-capsule">
+              <div class="ingest-icon-box">＋</div>
+              <input id="task-input" type="text" aria-label="새 할 일" placeholder="할 일을 적고 Enter로 등록" />
+              <button type="submit" class="apple-tactile button primary compact-btn">추가</button>
+            </form>
+            <div class="task-schedule-bar" role="group" aria-label="할 일 실행 스케줄 및 에이전트 설정">
+              <select id="task-schedule-policy" aria-label="할 일 실행 스케줄">
+                <option value="manual">수동 배당</option>
+                <option value="immediate">즉시 자동 실행</option>
+                <option value="next_5h_reset">5시간 리셋 후</option>
+                <option value="next_weekly_reset">주간 리셋 후</option>
+                <option value="when_quota_available">쿼터 여유(20%+) 시</option>
+              </select>
+              <select id="task-schedule-provider" aria-label="실행 에이전트">
+                <option value="auto">자동 (Codex→로컬)</option>
+                <option value="openai.codex.app">Codex</option>
+                <option value="google.antigravity.ide">Antigravity</option>
+                <option value="local.openai-compatible">로컬 LLM</option>
+              </select>
+              <label class="task-schedule-optin" title="Codex / Antigravity 등 외부 모델 자동 실행 허용">
+                <input id="task-schedule-auto-approve" type="checkbox" />
+                <span>외부 실행 허용</span>
+              </label>
+              <label class="task-schedule-optin" title="로컬 LLM 판별을 건너뛰고 즉시 준비 상태로 등록">
+                <input id="task-schedule-skip-analysis" type="checkbox" />
+                <span>바로 준비</span>
+              </label>
+            </div>
+
+            <div class="segmented-filter-bar">
+              <div class="liquid-capsule segmented-controls" role="group" aria-label="작업 상태 필터">
+                <button id="filter-tasks-active" class="segmented-btn active apple-tactile" type="button" data-task-filter="active" aria-pressed="true">진행·대기</button>
+                <button id="filter-tasks-completed" class="segmented-btn apple-tactile" type="button" data-task-filter="completed" aria-pressed="false">완료·기록</button>
+              </div>
+              <span id="task-filter-summary" class="muted" aria-live="polite" aria-atomic="true">진행·대기: 작업 0건 · AI 세션 0건</span>
+            </div>
+
+            <div class="card sub-panel liquid-card tasks-approval-card">
+              <div class="section-heading compact"><h2>승인 대기 요청</h2></div>
+              <div id="approvals" class="scroll-list">
+                <div class="empty-card">승인 요청을 불러오는 중…</div>
+              </div>
+            </div>
+
+            <!-- Unified Todo intake, clarification and dispatch -->
+            <div class="card hub-todo-card liquid-card" id="card-tasks-todo-gate">
+              <div class="section-heading compact">
+                <h2>통합 할 일 인박스</h2>
+                <div class="todo-heading-actions">
+                  <button id="hub-tasks-todo-sync-btn" class="button secondary compact-btn apple-tactile" type="button">🔄 동기화</button>
+                </div>
+              </div>
+              <div id="hub-tasks-todo-items-host" class="hub-todo-items-list">
+                <div class="empty-card">통합 할 일 목록을 불러오는 중…</div>
+              </div>
+            </div>
+
+            <div class="card sub-panel liquid-card tasks-running-card">
+              <div class="section-heading compact"><h2>진행 중인 작업</h2></div>
+              <div id="tasks" class="scroll-list">
+                <div class="empty-card">작업을 불러오는 중…</div>
+              </div>
+            </div>
+
+            <details id="tasks-advanced" class="tasks-advanced">
+              <summary>고급: 수동 지시·플레이북·감리·기록</summary>
+              <div class="tasks-advanced-content">
+                <div class="card liquid-card manual-task-drawer">
+                  <div class="section-heading compact"><h2>수동 에이전트 직접 지시</h2></div>
+                  <div class="drawer-content">
+                    <div class="form-grid">
+                      <label>작업 제목
+                        <input id="title" placeholder="작업 제목 (선택)" value="" />
+                      </label>
+                      <label>작업공간 경로
+                        <input id="workspace" placeholder="선택 사항" />
+                      </label>
+                    </div>
+                    <label class="form-full">목표 및 실행 명령
+                      <textarea id="goal" placeholder="목표 및 실행 명령을 입력하세요..."></textarea>
+                    </label>
+                    <label class="manual-external-opt">
+                      <input type="checkbox" id="manual-allow-external" checked />
+                      <span>외부 클라우드 실행 승인 (Codex/Antigravity)</span>
+                    </label>
+                    <div class="composer-actions">
+                      <span id="selected-agent-hint" class="muted">메인 에이전트로 작업을 시작합니다.</span>
+                      <button id="create" class="button primary apple-tactile">작업 시작</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="card hub-playbooks-card liquid-card" id="card-category-playbooks">
+                  <div class="section-heading compact">
+                    <div>
+                      <p class="eyebrow">반복 지식 및 선호 규칙</p>
+                      <h2>카테고리별 플레이북 및 실행 파이프라인</h2>
+                    </div>
+                    <div class="pipeline-quick-actions">
+                      <button class="button secondary compact-btn pipeline-btn apple-tactile" type="button" data-pipeline="research">⚡ Research</button>
+                      <button class="button secondary compact-btn pipeline-btn apple-tactile" type="button" data-pipeline="coding">⚡ Coding</button>
+                      <button class="button secondary compact-btn pipeline-btn apple-tactile" type="button" data-pipeline="ingestion">⚡ Ingestion</button>
+                      <button class="button secondary compact-btn pipeline-btn apple-tactile" type="button" data-pipeline="org">⚡ Clean/Org</button>
+                    </div>
+                  </div>
+                  <div id="hub-playbooks-host" class="hub-playbooks-grid">
+                    <div class="empty-card">카테고리 플레이북을 불러오는 중…</div>
+                  </div>
+                </div>
+
+                <details class="card sub-panel liquid-card ai-ops-sessions-card">
+                  <summary class="section-heading compact tasks-disclosure-summary">
+                    <h2 id="ai-ops-sessions-title">AI 세션 감리</h2>
+                    <span id="ai-ops-sessions-count" class="status-pill waiting">감리 대기·진행 0건</span>
+                  </summary>
+                  <div id="ai-ops-sessions" class="scroll-list ai-ops-sessions-list" aria-labelledby="ai-ops-sessions-title">
+                    <div class="empty-card">AI 세션 상태를 불러오는 중…</div>
+                  </div>
+                </details>
+
+                <div class="card sub-panel liquid-card tasks-run-history">
+                  <div class="section-heading compact">
+                    <h2>에이전트 실행 기록 (.agent-runs)</h2>
+                    <span id="runs-active-count" class="status-pill status-ok">0개 실행중</span>
+                  </div>
+                  <div id="runs-timeline-list" class="scroll-list" style="max-height: 280px; overflow-y: auto;">
+                    <div class="empty-card">에이전트 실행 기록을 불러오는 중…</div>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div></section>
+          <!-- Local LLM Benchmark & Execution History -->
+          <details id="section-local-metrics" class="card local-metrics-card liquid-card token-technical-details" data-section-block="local-metrics" style="margin-top: 16px;">
+            <summary class="section-heading compact">
+              <span class="eyebrow">실행 기록·쿼터 이벤트</span>
+              <div class="section-heading-actions">
+                <span class="muted" id="local-metrics-summary">기록 확인 중…</span>
+                <button class="section-hide-btn apple-tactile" type="button" data-hide-section="local-metrics" title="이 영역 숨기기">숨기기</button>
+              </div>
+            </summary>
+            <h3>로컬 LLM 성능 벤치마크 및 실행 기록 (.agent-runs)</h3>
             <div class="table-responsive" style="max-height: 220px; overflow-y: auto; margin-top: 10px;">
               <table class="data-table" style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
                 <thead>
@@ -430,73 +604,80 @@
                 </tbody>
               </table>
             </div>
-          </div>
-
-          <!-- Activity & Reset Log -->
-          <div class="card token-activity-card liquid-card">
-            <div class="section-heading compact">
+            <div class="token-activity-section">
               <h3>실시간 토큰 쿼터 이벤트 & 리셋 로그</h3>
-            </div>
             <ul id="token-activity-list" class="activity-log-list">
               <li>실시간 토큰 쿼터 모니터링이 시작되었습니다.</li>
             </ul>
-          </div>
+            </div>
+          </details>
         </section>
 
-        <!-- ============================================== -->
-        <!-- VIEW 2: HOME (DASHBOARD & SENTINEL)            -->
-        <!-- ============================================== -->
-        <section id="view-home" class="view-section">
-          <!-- Squircle Launcher Row + 2x2 연동 허브 Folder Tile -->
-          <section class="squircle-launchers-section">
-            <div class="squircle-grid">
-              <!-- Launcher 1: 에이전트 -->
-              <button class="liquid-squircle apple-tactile launcher-card" type="button" data-launcher="agents">
-                <div class="launcher-icon-box">◈</div>
-                <span class="launcher-title">에이전트</span>
-                <span class="launcher-desc">Codex · Gemini</span>
-              </button>
-              <!-- Launcher 2: 옵시디언 -->
-              <button class="liquid-squircle apple-tactile launcher-card" type="button" data-launcher="obsidian">
-                <div class="launcher-icon-box">◬</div>
-                <span class="launcher-title">옵시디언</span>
-                <span class="launcher-desc">Todo.md 연동</span>
-              </button>
-              <!-- Launcher 3: 연동 허브 (2x2 Mini-Glyph Folder Tile) -->
-              <button id="launcher-hub-folder" class="liquid-squircle apple-tactile launcher-card hub-folder-launcher" type="button" data-launcher="hub" title="연동 허브 열기">
-                <div class="launcher-2x2-box">
-                  <span class="mini-glyph glyph-openclaw">O</span>
-                  <span class="mini-glyph glyph-hermes">H</span>
-                  <span class="mini-glyph glyph-docling">D</span>
-                  <span class="mini-glyph glyph-local">L</span>
-                </div>
-                <div class="launcher-title-row">
-                  <span class="launcher-title">연동 허브</span>
-                  <span class="launcher-live-dot"></span>
-                </div>
-                <span class="launcher-desc">오픈소스 6종</span>
-              </button>
-              <!-- Launcher 4: 플레이북 -->
-              <button class="liquid-squircle apple-tactile launcher-card" type="button" data-launcher="playbooks">
-                <div class="launcher-icon-box">📖</div>
-                <span class="launcher-title">플레이북</span>
-                <span class="launcher-desc">AECP 표준</span>
-              </button>
-              <!-- Launcher 5: 실행 기록 -->
-              <button class="liquid-squircle apple-tactile launcher-card" type="button" data-launcher="runs">
-                <div class="launcher-icon-box">⏱</div>
-                <span class="launcher-title">실행 기록</span>
-                <span class="launcher-desc">과거 이력</span>
-              </button>
-              <!-- Launcher 6: 관제 설정 -->
-              <button class="liquid-squircle apple-tactile launcher-card" type="button" data-launcher="settings">
-                <div class="launcher-icon-box">⚙</div>
-                <span class="launcher-title">설정</span>
-                <span class="launcher-desc">포트 · 쿼터</span>
-              </button>
+<section id="view-settings" class="view-section">
+          <div class="settings-grid">
+<details id="settings-agents" class="settings-anchor-panel card settings-card liquid-card" tabindex="-1"><summary>에이전트</summary><div class="settings-anchor-content">
+          <div class="section-subhead">
+            <div>
+              <h2>연결된 에이전트 현황</h2>
+              <p class="muted">공급자별 설치 및 MCP 연동 상태를 실시간 진단합니다. 같은 제품의 여러 설치면은 하나로 묶어 표시됩니다.</p>
             </div>
-          </section>
-
+            <div class="legend-pills">
+              <span class="status-pill available">사용가능</span>
+              <span class="status-pill waiting">대기</span>
+              <span class="status-pill unlinked">연동X</span>
+              <span class="status-pill not-installed">설치X</span>
+            </div>
+          </div>
+          <div class="main-agent-selection">
+            <div class="hero card liquid-card">
+              <div class="hero-copy">
+                <span class="hero-icon">◌</span>
+                <div>
+                  <h2>메인 에이전트</h2>
+                  <p>브로커 작업의 기본 위임 대상을 선택합니다.</p>
+                </div>
+              </div>
+              <div class="hero-controls">
+                <select id="main-agent-select" aria-label="메인 에이전트 선택"></select>
+              </div>
+            </div>
+            <div id="main-agent-card" class="agent-hero card liquid-card">
+              <div class="agent-heading">
+                <div>
+                  <p class="eyebrow">현재 선택된 에이전트</p>
+                  <h2 id="main-agent-name">에이전트 확인 중…</h2>
+                </div>
+                <span id="main-agent-status" class="status-pill not-installed">확인중</span>
+              </div>
+              <p id="main-agent-detail" class="agent-detail">브로커에 연결되면 실제 실행 방식과 엔드포인트를 표시합니다.</p>
+              <div id="main-agent-actions" class="agent-quick-actions"></div>
+            </div>
+          </div>
+          <div id="agent-list" class="agent-grid-full">
+            <div class="empty-card">에이전트 상태를 불러오는 중…</div>
+          </div>
+        </div></details>
+<details id="settings-logs" class="settings-anchor-panel card settings-card liquid-card" tabindex="-1"><summary>브로커 로그</summary><div class="settings-anchor-content">
+          <div class="log-panel card liquid-card">
+            <div class="log-header">
+              <div>
+                <p id="log-path" class="muted">로그 파일 경로 확인 중…</p>
+              </div>
+              <div class="log-actions">
+                <button id="log-copy-btn" class="button secondary apple-tactile">📋 로그 복사</button>
+                <button id="log-refresh-btn" class="button secondary apple-tactile">↻ 새로고침</button>
+              </div>
+            </div>
+            <pre id="log-lines" class="log-content">로그를 불러오는 중…</pre>
+          </div>
+        </div></details>
+<details id="settings-connections" class="settings-anchor-panel card settings-card liquid-card" tabindex="-1"><summary>연결 상태·쿼터</summary><div class="settings-anchor-content"><div class="home-connection-summary card liquid-card">
+            <div class="home-connection-item"><span>브로커</span><strong id="stat-broker">가동중 (37241)</strong></div>
+            <div class="home-connection-item"><span>사용가능 에이전트</span><strong id="stat-agents">- / 5개</strong></div>
+            <button id="settings-broker-restart-btn" class="button secondary compact-btn apple-tactile" type="button">⟳ 브로커 재시작</button>
+          </div><details id="home-details" class="home-details">
+            <summary>쿼터·연동 상세</summary>
+            <div class="home-details-content">
           <!-- 4-Ring Activity Widget & Live Quota Sentinel -->
           <div class="liquid-card p-5 activity-rings-card">
             <div class="card-header-row">
@@ -521,10 +702,6 @@
                   <!-- Ring 3 (Middle-Inner: Codex, r=42) -->
                   <circle class="ring-bg ring-codex-bg" cx="90" cy="90" r="42" />
                   <circle id="ring-codex-fill" class="ring-fill ring-codex-fill" cx="90" cy="90" r="42" stroke-dasharray="263.89" stroke-dashoffset="0" />
-
-                  <!-- Ring 4 (Inner: Argon 4, r=26) -->
-                  <circle class="ring-bg ring-argon-bg" cx="90" cy="90" r="26" />
-                  <circle id="ring-argon-fill" class="ring-fill ring-argon-fill" cx="90" cy="90" r="26" stroke-dasharray="163.36" stroke-dashoffset="0" />
                 </svg>
                 <div class="ring-center-content">
                   <span class="ring-center-title">QUOTA</span>
@@ -534,15 +711,11 @@
               <!-- Ring Metric Badges List -->
               <div class="rings-metrics-list">
                 <div class="ring-metric-row">
-                  <span class="metric-label"><span class="dot-gemini"></span>Gemini 2.5</span>
+                  <span class="metric-label"><span class="dot-gemini"></span>Gemini</span>
                   <span id="ring-metric-gemini" class="metric-value font-mono">100%</span>
                 </div>
-                <div id="ring-row-argon" class="ring-metric-row">
-                  <span class="metric-label"><span class="dot-argon"></span>Argon 4</span>
-                  <span id="ring-metric-argon" class="metric-value font-mono">100%</span>
-                </div>
                 <div class="ring-metric-row">
-                  <span class="metric-label"><span class="dot-opus"></span>Claude 3.7</span>
+                  <span class="metric-label"><span class="dot-opus"></span>Claude</span>
                   <span id="ring-metric-opus" class="metric-value font-mono">100%</span>
                 </div>
                 <div class="ring-metric-row">
@@ -550,71 +723,13 @@
                   <span id="ring-metric-codex" class="metric-value font-mono">100%</span>
                 </div>
                 <div class="ring-metric-row vram-metric-row">
-                  <span class="metric-label">RTX 3090 VRAM</span>
+                  <span id="ring-label-vram" class="metric-label">Local GPU VRAM</span>
                   <span id="ring-metric-vram" class="metric-value font-mono">- / 24 GB</span>
                 </div>
               </div>
             </div>
             <div class="card-footer-row">
               <span class="rule-hint">규칙 202: 15% 미만 시 아키텍처 결정만 위임</span>
-            </div>
-          </div>
-
-          <!-- Main Agent Hero Card -->
-          <div class="hero card liquid-card">
-            <div class="hero-copy">
-              <span class="hero-icon">◌</span>
-              <div>
-                <h2>주 연결 대상</h2>
-                <p>메인으로 연동하여 제어할 AI 에이전트를 선택합니다.</p>
-              </div>
-            </div>
-            <div class="hero-controls">
-              <select id="main-agent-select" aria-label="메인 에이전트 선택"></select>
-            </div>
-          </div>
-
-          <div id="main-agent-card" class="agent-hero card liquid-card">
-            <div class="agent-heading">
-              <div>
-                <p class="eyebrow">현재 선택된 에이전트</p>
-                <h2 id="main-agent-name">에이전트 확인 중…</h2>
-              </div>
-              <span id="main-agent-status" class="status-pill not-installed">확인중</span>
-            </div>
-            <p id="main-agent-detail" class="agent-detail">브로커에 연결되면 실제 실행 방식과 엔드포인트를 표시합니다.</p>
-            <div id="main-agent-actions" class="agent-quick-actions"></div>
-          </div>
-
-          <!-- Stats Overview Cards -->
-          <div class="stat-grid">
-            <div class="stat-card card liquid-card">
-              <div class="stat-icon">⚡</div>
-              <div class="stat-info">
-                <span class="stat-label">브로커 서비스</span>
-                <strong id="stat-broker" class="stat-value">가동중 (37241)</strong>
-              </div>
-            </div>
-            <div class="stat-card card liquid-card">
-              <div class="stat-icon">🤖</div>
-              <div class="stat-info">
-                <span class="stat-label">사용가능 에이전트</span>
-                <strong id="stat-agents" class="stat-value">- / 5개</strong>
-              </div>
-            </div>
-            <div class="stat-card card liquid-card">
-              <div class="stat-icon">📋</div>
-              <div class="stat-info">
-                <span class="stat-label">진행 중인 작업</span>
-                <strong id="stat-tasks" class="stat-value">0건</strong>
-              </div>
-            </div>
-            <div class="stat-card card liquid-card">
-              <div class="stat-icon">🔐</div>
-              <div class="stat-info">
-                <span class="stat-label">승인 대기 요청</span>
-                <strong id="stat-approvals" class="stat-value">0건</strong>
-              </div>
             </div>
           </div>
 
@@ -625,203 +740,39 @@
                 <p class="eyebrow">통신 통합 관제 생태계 (Unified Ecosystem)</p>
                 <h2>연동 생태계 커넥터 현황</h2>
               </div>
-              <span id="ecosystem-summary-pill" class="status-pill status-ok">스캔 대기</span>
+              <div class="ecosystem-heading-actions">
+                <span id="ecosystem-summary-pill" class="status-pill status-ok">스캔 대기</span>
+                <button id="launcher-hub-folder" class="button secondary compact-btn apple-tactile" type="button" title="연동 허브 열기">연동 허브</button>
+              </div>
             </div>
             <div id="hub-ecosystem-container" class="hub-ecosystem-grid">
               <div class="empty-card">커넥터 상태를 진단하는 중…</div>
             </div>
           </div>
+            </div>
+          </details></div></details>
 
-          <!-- Component 2: Unified Todo & Clarification Gate -->
-          <div class="card hub-todo-card liquid-card" id="card-hub-todo-gate" style="margin-top: 16px;">
-            <div class="section-heading compact">
-              <div>
-                <p class="eyebrow">옵시디언 연동 인박스 & 모호성 검증 관문</p>
-                <h2>통합 할 일 목록 및 자율 대행 관문</h2>
+            <section id="settings-token-cards" class="card settings-card liquid-card" tabindex="-1" aria-labelledby="token-card-editor-title">
+              <div class="token-card-editor-heading">
+                <div>
+                  <h3 id="token-card-editor-title">토큰 카드 편집</h3>
+                  <p class="muted">삭제한 카드는 여기서 다시 추가할 수 있습니다.</p>
+                </div>
+                <button id="token-card-edit-toggle" class="button secondary compact-btn apple-tactile" type="button" aria-controls="token-card-editor-list" aria-pressed="false">편집 모드 시작</button>
               </div>
-              <div class="todo-heading-actions">
-                <button id="hub-todo-refresh-btn" class="button secondary compact-btn apple-tactile" type="button">↻ 새로고침</button>
-                <button id="hub-todo-sync-btn" class="button secondary compact-btn apple-tactile" type="button">🔄 마크다운 동기화</button>
-                <button id="hub-todo-new-btn" class="button primary compact-btn apple-tactile" type="button">+ 새 할 일</button>
+              <div id="token-card-editor-list" class="token-card-editor-list" role="list" aria-label="토큰 카드">
+                <p class="provider-card-editor-empty muted" role="status">표시할 토큰 카드가 없습니다.</p>
               </div>
-            </div>
-            <div id="hub-todo-items-host" class="hub-todo-items-list">
-              <div class="empty-card">통합 할 일 목록을 불러오는 중…</div>
-            </div>
-          </div>
-
-          <div class="quick-nav-row">
-            <button class="button secondary quick-nav-btn apple-tactile" data-target="tokens">⛁ 실시간 토큰 쿼터 확인 →</button>
-            <button class="button secondary quick-nav-btn apple-tactile" data-target="agents">◈ 에이전트 전체 상태 보기 →</button>
-            <button class="button secondary quick-nav-btn apple-tactile" data-target="tasks">☷ 새 작업 작성하기 →</button>
-            <button class="button secondary quick-nav-btn apple-tactile" data-target="logs">▤ 브로커 로그 확인 →</button>
-          </div>
-        </section>
-
-        <!-- ============================================== -->
-        <!-- VIEW 3: AGENTS                                 -->
-        <!-- ============================================== -->
-        <section id="view-agents" class="view-section">
-          <div class="section-subhead">
-            <div>
-              <h2>연결된 에이전트 현황</h2>
-              <p class="muted">공급자별 설치 및 MCP 연동 상태를 실시간 진단합니다. 같은 제품의 여러 설치면은 하나로 묶어 표시됩니다.</p>
-            </div>
-            <div class="legend-pills">
-              <span class="status-pill available">사용가능</span>
-              <span class="status-pill waiting">대기</span>
-              <span class="status-pill unlinked">연동X</span>
-              <span class="status-pill not-installed">설치X</span>
-            </div>
-          </div>
-          <div id="agent-list" class="agent-grid-full">
-            <div class="empty-card">에이전트 상태를 불러오는 중…</div>
-          </div>
-        </section>
-
-        <!-- ============================================== -->
-        <!-- VIEW 4: TASKS                                  -->
-        <!-- ============================================== -->
-        <section id="view-tasks" class="view-section">
-          <!-- Single Liquid Glass Top Ingest Capsule -->
-          <form id="task-ingest-form" class="liquid-capsule task-ingest-capsule">
-            <div class="ingest-icon-box">＋</div>
-            <input id="task-input" type="text" placeholder="새 할 일 또는 에이전트 지시 입력... (Enter로 허브에 등록)" />
-            <button type="submit" class="apple-tactile button primary compact-btn">등록</button>
-          </form>
-
-          <!-- Collapsible Manual Agent Dispatch Disclosure Drawer -->
-          <details class="card liquid-card manual-task-drawer">
-            <summary class="drawer-summary apple-tactile">
-              <span class="drawer-title">⚡ 수동 에이전트 직접 지시 (고급)</span>
-              <span class="drawer-chevron">▾</span>
-            </summary>
-            <div class="drawer-content">
-              <div class="form-grid">
-                <label>작업 제목
-                  <input id="title" placeholder="작업 제목 (선택)" value="" />
-                </label>
-                <label>작업공간 경로
-                  <input id="workspace" placeholder="선택 사항" />
-                </label>
-              </div>
-              <label class="form-full">목표 및 실행 명령
-                <textarea id="goal" placeholder="목표 및 실행 명령을 입력하세요..."></textarea>
-              </label>
-              <div class="composer-actions">
-                <span id="selected-agent-hint" class="muted">메인 에이전트로 작업을 시작합니다.</span>
-                <button id="create" class="button primary apple-tactile">작업 시작</button>
-              </div>
-            </div>
-          </details>
-
-          <!-- Segmented Filter Bar -->
-          <div class="segmented-filter-bar">
-            <div class="liquid-capsule segmented-controls" role="tablist">
-              <button id="filter-tasks-active" class="segmented-btn active apple-tactile" type="button" data-task-filter="active">진행 중</button>
-              <button id="filter-tasks-completed" class="segmented-btn apple-tactile" type="button" data-task-filter="completed">완료·기록</button>
-            </div>
-          </div>
-
-          <div class="tasks-layout">
-            <div class="tasks-composer-column" style="display:flex; flex-direction:column; gap:12px; min-width:0; max-width:100%;">
-              <!-- Component 2: Unified Todo & Clarification Gate (Tasks View Mirror) -->
-              <div class="card hub-todo-card liquid-card" id="card-tasks-todo-gate">
-                <div class="section-heading compact">
+              <div id="section-visibility-editor" class="section-visibility-editor">
+                <div class="token-card-editor-heading">
                   <div>
-                    <p class="eyebrow">자율 대행 및 관문 검증</p>
-                    <h2>통합 할 일 인박스</h2>
-                  </div>
-                  <div class="todo-heading-actions">
-                    <button id="hub-tasks-todo-sync-btn" class="button secondary compact-btn apple-tactile" type="button">🔄 동기화</button>
-                    <button id="hub-tasks-todo-new-btn" class="button primary compact-btn apple-tactile" type="button">+ 새 할 일</button>
+                    <h4 id="section-visibility-editor-title">화면 영역 표시</h4>
+                    <p class="muted">숨긴 화면 영역을 다시 표시하거나 숨길 수 있습니다.</p>
                   </div>
                 </div>
-                <div id="hub-tasks-todo-items-host" class="hub-todo-items-list">
-                  <div class="empty-card">통합 할 일 목록을 불러오는 중…</div>
-                </div>
+                <div id="section-visibility-editor-list" class="token-card-editor-list" role="list" aria-label="화면 영역"></div>
               </div>
-
-              <!-- Component 3: Category Playbooks & Execution Pipelines -->
-              <div class="card hub-playbooks-card liquid-card" id="card-category-playbooks">
-                <div class="section-heading compact">
-                  <div>
-                    <p class="eyebrow">반복 지식 및 선호 규칙 (Memory Playbooks)</p>
-                    <h2>카테고리별 플레이북 및 실행 파이프라인</h2>
-                  </div>
-                  <div class="pipeline-quick-actions">
-                    <button class="button secondary compact-btn pipeline-btn apple-tactile" type="button" data-pipeline="research">⚡ Research</button>
-                    <button class="button secondary compact-btn pipeline-btn apple-tactile" type="button" data-pipeline="coding">⚡ Coding</button>
-                    <button class="button secondary compact-btn pipeline-btn apple-tactile" type="button" data-pipeline="ingestion">⚡ Ingestion</button>
-                    <button class="button secondary compact-btn pipeline-btn apple-tactile" type="button" data-pipeline="org">⚡ Clean/Org</button>
-                  </div>
-                </div>
-                <div id="hub-playbooks-host" class="hub-playbooks-grid">
-                  <div class="empty-card">카테고리 플레이북을 불러오는 중…</div>
-                </div>
-              </div>
-            </div>
-
-            <div class="tasks-monitoring">
-              <div class="card sub-panel liquid-card">
-                <div class="section-heading compact">
-                  <h2>진행 중인 작업</h2>
-                </div>
-                <div id="tasks" class="scroll-list">
-                  <div class="empty-card">작업을 불러오는 중…</div>
-                </div>
-              </div>
-
-              <div class="card sub-panel liquid-card">
-                <div class="section-heading compact">
-                  <h2>승인 대기 요청</h2>
-                </div>
-                <div id="approvals" class="scroll-list">
-                  <div class="empty-card">승인 요청을 불러오는 중…</div>
-                </div>
-              </div>
-
-              <!-- Workspace Agent Runs Timeline (.agent-runs/runs.jsonl) -->
-              <div class="card sub-panel liquid-card" style="margin-top: 16px;">
-                <div class="section-heading compact">
-                  <div>
-                    <p class="eyebrow">Execution Logs</p>
-                    <h2>에이전트 실행 기록 (.agent-runs)</h2>
-                  </div>
-                  <span id="runs-active-count" class="status-pill status-ok">0개 실행중</span>
-                </div>
-                <div id="runs-timeline-list" class="scroll-list" style="max-height: 280px; overflow-y: auto;">
-                  <div class="empty-card">에이전트 실행 기록을 불러오는 중…</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- ============================================== -->
-        <!-- VIEW 5: LOGS                                   -->
-        <!-- ============================================== -->
-        <section id="view-logs" class="view-section">
-          <div class="log-panel card liquid-card">
-            <div class="log-header">
-              <div>
-                <h2>브로커 실시간 로그</h2>
-                <p id="log-path" class="muted">로그 파일 경로 확인 중…</p>
-              </div>
-              <div class="log-actions">
-                <button id="log-copy-btn" class="button secondary apple-tactile">📋 로그 복사</button>
-                <button id="log-refresh-btn" class="button secondary apple-tactile">↻ 새로고침</button>
-              </div>
-            </div>
-            <pre id="log-lines" class="log-content">로그를 불러오는 중…</pre>
-          </div>
-        </section>
-
-        <!-- ============================================== -->
-        <!-- VIEW 6: SETTINGS                               -->
-        <!-- ============================================== -->
-        <section id="view-settings" class="view-section">
-          <div class="settings-grid">
+            </section>
             <!-- System & Startup Options -->
             <div class="card settings-card highlight-card liquid-card">
               <h3>🚀 시스템 시작 및 백그라운드 가동</h3>
@@ -829,6 +780,7 @@
                 <div>
                   <span class="setting-label">OS 시작 시 자동 실행</span>
                   <p class="muted">컴퓨터를 켜면 Integrated Power 백그라운드 브로커 및 관제 센터가 자동으로 시작됩니다.</p>
+                  <p id="setting-autostart-target" class="muted" hidden></p>
                 </div>
                 <label class="switch-toggle">
                   <input type="checkbox" id="setting-autostart-toggle" />
@@ -878,6 +830,7 @@
                 <div>
                   <span class="setting-label">작업표시줄에 창 표시 (OS 공통)</span>
                   <p class="muted">Windows 작업표시줄 / macOS Dock / Linux 패널에 창을 표시합니다.</p>
+                  <p id="setting-taskbar-guidance" class="muted" role="note" hidden>작업표시줄 제어는 Tauri 데스크톱 앱에서 사용할 수 있습니다.</p>
                 </div>
                 <label class="switch-toggle">
                   <input type="checkbox" id="setting-taskbar-toggle" checked />
@@ -886,37 +839,61 @@
               </div>
             </div>
 
+            <div class="card settings-card liquid-card ai-ops-manager-card" aria-labelledby="ai-ops-manager-title">
+              <h3 id="ai-ops-manager-title">AI Ops monitor</h3>
+              <p id="ai-ops-manager-platform-guidance" class="muted" role="note">AI Ops 모니터 관리와 엔드포인트 설정은 데스크톱 앱에서 사용할 수 있습니다.</p>
+              <label class="ai-ops-manager-field">Qwen endpoint (optional)
+                <input id="ai-ops-endpoint" type="url" inputmode="url" placeholder="Leave blank until configured" aria-label="AI Ops Qwen endpoint" disabled />
+              </label>
+              <div class="ai-ops-manager-actions">
+                <button class="button secondary compact-btn" type="button" data-ai-ops-action="status" disabled>Status</button>
+                <button class="button secondary compact-btn" type="button" data-ai-ops-action="register" disabled>Register / update</button>
+                <button class="button secondary compact-btn" type="button" data-ai-ops-action="start" disabled>Start</button>
+                <button class="button secondary compact-btn" type="button" data-ai-ops-action="pause" disabled>Pause</button>
+                <button class="button secondary compact-btn" type="button" data-ai-ops-action="resume" disabled>Resume</button>
+                <button class="button secondary compact-btn" type="button" data-ai-ops-action="configure" disabled>Save endpoint</button>
+                <button class="button secondary compact-btn" type="button" data-ai-ops-action="remove" disabled>Remove</button>
+              </div>
+              <p id="ai-ops-manager-status" class="muted" role="status" aria-live="polite" hidden>Choose an action to manage the D:\Workspace\ai-ops monitor.</p>
+            </div>
+
+
+
+
+<details id="settings-advanced" class="settings-advanced">
+              <summary>고급: 연결·엔드포인트·저장소 설정</summary>
+              <div class="settings-advanced-grid">
             <!-- External quota providers -->
-            <div class="card settings-card liquid-card">
+            <div id="settings-external-providers" class="card settings-card liquid-card">
               <h3>🧩 외부 provider (커스텀 엔드포인트)</h3>
               <p class="muted" style="margin-top:4px;">
                 vLLM / LM Studio / Ollama / SGLang / 자체 게이트웨이 등 <strong>OpenAI 호환 엔드포인트</strong>를 등록합니다.
               </p>
-              <div class="setting-item">
-                <div style="display:grid; grid-template-columns: minmax(120px,1fr) minmax(220px,2fr); gap:8px; align-items:end;">
-                  <label style="font-size:11px; color:var(--text-muted);">이름
-                    <input type="text" id="ext-name" placeholder="예: vLLM remote" style="width:100%; margin-top:4px; box-sizing:border-box;" />
+              <div class="external-provider-settings-form">
+                <div class="external-provider-fields">
+                  <label class="external-provider-field">이름
+                    <input type="text" id="ext-name" placeholder="예: vLLM remote" />
                   </label>
-                  <label style="font-size:11px; color:var(--text-muted);">엔드포인트 URL
-                    <input type="text" id="ext-url" placeholder="http://192.168.0.29:18082/v1" style="width:100%; margin-top:4px; box-sizing:border-box;" />
+                  <label class="external-provider-field">엔드포인트 URL
+                    <input type="text" id="ext-url" placeholder="http://192.168.0.29:18082/v1" />
                   </label>
-                  <label style="font-size:11px; color:var(--text-muted);">API Key <span class="muted">(로컬 서버는 비워도 됨)</span>
-                    <input type="password" id="ext-apikey" placeholder="기존 키 유지하려면 비워둡니다" style="width:100%; margin-top:4px; box-sizing:border-box;" />
+                  <label class="external-provider-field"><span>API Key <span class="muted">(로컬 서버는 비워도 됨)</span></span>
+                    <input type="password" id="ext-apikey" placeholder="기존 키 유지하려면 비워둡니다" />
                   </label>
-                  <label style="font-size:11px; color:var(--text-muted);">기본 모델
-                    <input type="text" id="ext-model" placeholder="예: Qwen3.8-27B-AWQ (비우면 자동)" style="width:100%; margin-top:4px; box-sizing:border-box;" />
+                  <label class="external-provider-field">기본 모델
+                    <input type="text" id="ext-model" placeholder="예: Qwen3.8-27B-AWQ (비우면 자동)" />
                   </label>
-                  <label style="font-size:11px; color:var(--text-muted); grid-column:1 / -1;">quota 엔드포인트 (선택 — 없으면 모델 조회만)
-                    <input type="text" id="ext-quota" placeholder="https://api.openai.com/v1/organization/usage" style="width:100%; margin-top:4px; box-sizing:border-box;" />
+                  <label class="external-provider-field external-provider-field-wide">quota 엔드포인트 (선택 — 없으면 모델 조회만)
+                    <input type="text" id="ext-quota" placeholder="https://api.openai.com/v1/organization/usage" />
                   </label>
                 </div>
-                <div style="display:flex; gap:16px; align-items:center; margin-top:10px; flex-wrap:wrap;">
-                  <label class="switch-toggle-label" style="font-size:12px; color:var(--text-main); display:flex; gap:6px; align-items:center;">
+                <div class="external-provider-options">
+                  <label class="external-provider-checkbox">
                     <input type="checkbox" id="ext-discover" checked /> 모델 자동 조회
                   </label>
-                  <label style="font-size:12px; color:var(--text-main); display:flex; gap:6px; align-items:center;">
+                  <label class="external-provider-poll-label">
                     갱신 주기
-                    <select id="ext-poll" style="background:var(--glass-surface-subtle); border:1px solid var(--glass-border-subtle); color:var(--text-main); border-radius:6px; padding:2px 6px;">
+                    <select id="ext-poll" class="external-provider-poll">
                       <option value="10">10초</option>
                       <option value="30">30초</option>
                       <option value="60" selected>60초 (기본)</option>
@@ -924,9 +901,10 @@
                       <option value="900">15분</option>
                     </select>
                   </label>
-                  <span style="flex:1;"></span>
-                  <button id="ext-test" class="button apple-tactile">⚡ 테스트</button>
-                  <button id="ext-add" class="button primary apple-tactile">💾 등록</button>
+                  <div class="external-provider-actions">
+                    <button id="ext-test" class="button apple-tactile">⚡ 테스트</button>
+                    <button id="ext-add" class="button primary apple-tactile">💾 등록</button>
+                  </div>
                 </div>
               </div>
               <div id="ext-test-result" style="display:none; margin-top:10px; padding:10px 12px; border:1px solid var(--glass-border); border-radius:8px; background:var(--glass-surface-subtle); font-size:12px;"></div>
@@ -993,16 +971,18 @@
               <p class="muted" style="margin-top:4px;">
                 개인 지식 베이스(Obsidian Vault) 및 마크다운 할 일 목록의 경로를 설정합니다. 비워두면 시스템 기본 경로와 레지스트리 감지 볼트를 사용합니다.
               </p>
-              <div class="setting-item">
-                <label style="font-size:11px; color:var(--text-muted); display:block; margin-bottom:4px;">옵시디언 볼트 경로
-                  <div style="display:flex; gap:8px; margin-top:4px; flex-wrap:wrap;">
-                    <input type="text" id="setting-vault-path" placeholder="자동 감지 (Obsidian 볼트 폴더 경로)" style="flex:1; min-width:120px;" />
+              <div class="setting-item vault-path-settings">
+                <div class="vault-path-field">
+                  <label class="vault-path-label" for="setting-vault-path">옵시디언 볼트 경로</label>
+                  <div class="vault-path-control">
+                    <input type="text" id="setting-vault-path" class="vault-path-input" placeholder="자동 감지 (Obsidian 볼트 폴더 경로)" />
                     <button id="btn-detect-vaults" class="button secondary compact-btn apple-tactile" type="button">🔍 볼트 자동 탐색</button>
                   </div>
-                </label>
-                <label style="font-size:11px; color:var(--text-muted); display:block; margin-top:10px;">마크다운 할 일(Todo) 파일 경로
-                  <input type="text" id="setting-todo-path" placeholder="자동 감지 (Obsidian 볼트 또는 기본 상태 폴더 Todo.md)" style="width:100%; margin-top:4px;" />
-                </label>
+                </div>
+                <div class="vault-path-field">
+                  <label class="vault-path-label" for="setting-todo-path">마크다운 할 일(Todo) 파일 경로</label>
+                  <input type="text" id="setting-todo-path" class="vault-path-input" placeholder="자동 감지 (Obsidian 볼트 또는 기본 상태 폴더 Todo.md)" />
+                </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; flex-wrap:wrap; gap:8px;">
                   <label class="switch-toggle-label" style="font-size:12px; color:var(--text-main); display:flex; align-items:center; gap:8px;">
                     <label class="switch-toggle">
@@ -1029,33 +1009,14 @@
                 <span class="setting-val">AES-256-GCM (Windows DPAPI / Keychain 보호)</span>
               </div>
             </div>
+              </div>
+            </details>
           </div>
         </section>
       </main>
 
       <!-- Bottom Floating Liquid Glass Tab Dock -->
-      <nav id="bottom-tab-dock" class="liquid-dock" aria-label="주 메뉴">
-        <div class="liquid-capsule dock-capsule">
-          <button id="nav-home" class="nav-link apple-tactile" data-section="home" aria-label="홈">
-            <span class="nav-icon">⌂</span><span class="nav-label">홈</span>
-          </button>
-          <button id="nav-tasks" class="nav-link apple-tactile" data-section="tasks" aria-label="작업">
-            <span class="nav-icon">☷</span><span class="nav-label">작업</span>
-          </button>
-          <button id="nav-tokens" class="nav-link active apple-tactile" data-section="tokens" aria-label="토큰 상태">
-            <span class="nav-icon">⛁</span><span class="nav-label">토큰 상태</span>
-          </button>
-          <button id="nav-agents" class="nav-link apple-tactile" data-section="agents" aria-label="에이전트">
-            <span class="nav-icon">◈</span><span class="nav-label">에이전트</span>
-          </button>
-          <button id="nav-logs" class="nav-link log-button apple-tactile" data-section="logs" aria-label="로그">
-            <span class="nav-icon">▤</span><span class="nav-label">로그</span>
-          </button>
-          <button id="nav-settings" class="nav-link apple-tactile" data-section="settings" aria-label="설정">
-            <span class="nav-icon">⚙</span><span class="nav-label">설정</span>
-          </button>
-        </div>
-      </nav>
+
 
       <!-- ============================================== -->
       <!-- MODAL 1: 2x2 연동 허브 FOLDER MODAL            -->
@@ -1090,7 +1051,7 @@
           <div class="modal-header">
             <div class="modal-title-group">
               <div class="modal-status-dot amber"></div>
-              <h2 id="clarification-modal-title" class="modal-title">지침 세부 확인 (규칙 5 준수)</h2>
+              <h2 id="clarification-modal-title" class="modal-title">추가 질문</h2>
             </div>
             <button id="btn-close-clarification-modal" class="modal-close-btn apple-tactile" type="button" aria-label="닫기">✕</button>
           </div>
@@ -1102,7 +1063,7 @@
           </div>
           <div class="modal-footer">
             <button id="btn-cancel-clarification" class="button secondary compact-btn apple-tactile" type="button">취소</button>
-            <button id="btn-submit-clarification" class="button primary compact-btn apple-tactile" type="button">답변 제출 및 재평가</button>
+            <button id="btn-submit-clarification" class="button primary compact-btn apple-tactile" type="button">답변 저장</button>
           </div>
         </div>
       </div>
@@ -1117,7 +1078,7 @@
               <span class="pulse-icon">⚡</span>
               <div>
                 <h2 id="prewarm-modal-title" class="modal-title">자동 프리웜 설정</h2>
-                <p id="prewarm-modal-subtitle" class="modal-subtitle">5시간 윈도우 100% 충전 시 자동 프리웜 트리거 정책</p>
+                <p id="prewarm-modal-subtitle" class="modal-subtitle">5시간 및 주간(Weekly) 윈도우 100% 충전 시 자동 프리웜 트리거 정책</p>
               </div>
             </div>
             <button id="btn-close-prewarm-modal" class="modal-close-btn apple-tactile" type="button" aria-label="닫기">✕</button>
@@ -1132,11 +1093,41 @@
         </div>
       </div>
 
+      <!-- ============================================== -->
+      <!-- MODAL 4: PLAYBOOK RULE MODAL                   -->
+      <!-- ============================================== -->
+      <div id="playbook-rule-modal" class="liquid-modal hidden liquid-sheet-overlay" role="dialog" aria-modal="true" aria-labelledby="playbook-modal-title">
+        <div class="liquid-card-elevated prewarm-modal-content">
+          <div class="modal-header">
+            <div class="modal-title-group">
+              <span class="pulse-icon">📘</span>
+              <div>
+                <h2 id="playbook-modal-title" class="modal-title">절차 규칙 추가</h2>
+                <p id="playbook-modal-subtitle" class="modal-subtitle">플레이북에 새 트리거 조건 및 절차 규칙을 기록합니다.</p>
+              </div>
+            </div>
+            <button id="btn-close-playbook-modal" class="modal-close-btn apple-tactile" type="button" aria-label="닫기">✕</button>
+          </div>
+          <form id="playbook-rule-form" class="prewarm-modal-body">
+            <label class="form-full">트리거 조건
+              <input id="playbook-rule-trigger" type="text" placeholder="예: PR 리뷰 요청 시, 테스트 실패 시" required />
+            </label>
+            <label class="form-full">절차 규칙
+              <textarea id="playbook-rule-text" rows="3" placeholder="수행할 절차 또는 선호 규칙을 입력하세요..." required></textarea>
+            </label>
+            <div class="modal-footer">
+              <button id="btn-cancel-playbook-modal" class="button secondary compact-btn apple-tactile" type="button">취소</button>
+              <button id="btn-save-playbook-rule" class="button primary compact-btn apple-tactile" type="submit">규칙 저장</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
       <footer class="statusbar">
         <span id="status" class="muted">브로커 상태를 확인하는 중…</span>
-        <span id="footer-version-theme">Integrated Power v0.16.0 · Smoked Titanium Liquid Glass</span>
+        <span id="footer-version-theme">Integrated Power v0.17.0 · Smoked Titanium Liquid Glass</span>
       </footer>
     </div>
     <script type="module" src="/src/main.js"></script>

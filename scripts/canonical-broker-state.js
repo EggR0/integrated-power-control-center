@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const http = require("node:http");
 const path = require("node:path");
 
 async function prepareCanonicalBrokerLedger(brokerPackage, stateRoot, env = process.env, keyAccess = {}) {
@@ -85,4 +86,24 @@ function configureBrokerAssets(brokerPackage, env) {
   if (fs.existsSync(localScripts) && fs.statSync(localScripts).isDirectory()) env.INTEGRATED_POWER_LOCAL_SCRIPTS = localScripts;
 }
 
-module.exports = { prepareCanonicalBrokerLedger, knownIdeGlobalStorageRoots, configureBrokerAssets };
+function probeBroker(port) {
+  return new Promise((resolve) => {
+    const request = http.get({ host: "127.0.0.1", port, path: "/health", timeout: 500 }, (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { body += chunk; });
+      response.on("end", () => {
+        try { resolve(response.statusCode === 200 && JSON.parse(body).service === "integrated-power-broker"); }
+        catch { resolve(false); }
+      });
+    });
+    request.on("error", () => resolve(false));
+    request.on("timeout", () => { request.destroy(); resolve(false); });
+  });
+}
+
+function isAddressInUse(error) {
+  return Boolean(error && typeof error === "object" && error.code === "EADDRINUSE");
+}
+
+module.exports = { prepareCanonicalBrokerLedger, knownIdeGlobalStorageRoots, configureBrokerAssets, probeBroker, isAddressInUse };

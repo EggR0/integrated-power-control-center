@@ -4,7 +4,7 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
-const http = require("http");
+const { spawn } = require("child_process");
 const bundledModule = fs.existsSync(path.join(__dirname, "broker-out", "broker", "broker-manifest.json"))
   ? path.join(__dirname, "broker-out", "broker")
   : path.join(__dirname, "src-tauri", "resources", "broker-out", "broker");
@@ -14,7 +14,7 @@ const brokerPackage = resolveBrokerPackage({
   sourcePath: process.env.INTEGRATED_POWER_BROKER_SOURCE,
   packagePath: process.env.INTEGRATED_POWER_BROKER_PACKAGE || bundledModule,
 });
-const { prepareCanonicalBrokerLedger, configureBrokerAssets } = require("./scripts/canonical-broker-state.js");
+const { prepareCanonicalBrokerLedger, configureBrokerAssets, probeBroker, isAddressInUse } = require("./scripts/canonical-broker-state.js");
 configureBrokerAssets(brokerPackage, process.env);
 const { IntegratedPowerBroker, createFirstWaveAdapters, startBrokerServer } = require(brokerPackage.entrypointPath);
 
@@ -26,6 +26,10 @@ process.env.INTEGRATED_POWER_MCP_SERVER ||= path.join(__dirname, "mcp-server.js"
 fs.mkdirSync(stateRoot, { recursive: true });
 const port = Number.parseInt(process.env.INTEGRATED_POWER_BROKER_PORT || "37241", 10);
 (async () => {
+  const rawDelay = Number.parseInt(process.env.INTEGRATED_POWER_RESTART_DELAY_MS || "0", 10);
+  if (Number.isFinite(rawDelay) && rawDelay > 0) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(5000, rawDelay)));
+  }
   if (await probeBroker(port)) {
     console.log(JSON.stringify({ service: "integrated-power-broker", port, bind: "127.0.0.1", attached: true }));
     return;
@@ -34,34 +38,25 @@ const port = Number.parseInt(process.env.INTEGRATED_POWER_BROKER_PORT || "37241"
   const broker = new IntegratedPowerBroker(ledger, createFirstWaveAdapters());
   await broker.initialize();
   let server;
+  const shutdown = () => void (server ? server.close().finally(() => process.exit(0)) : process.exit(0));
+  const onRestartRequested = () => {
+    const child = spawn(process.execPath, [__filename], {
+      cwd: __dirname,
+      env: { ...process.env, INTEGRATED_POWER_RESTART_DELAY_MS: "500" },
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref();
+    shutdown();
+  };
   try {
-    server = await startBrokerServer(broker, Number.isFinite(port) && port > 0 ? port : 37241, { stateRoot, staticDir: path.join(__dirname, "dist") });
+    server = await startBrokerServer(broker, Number.isFinite(port) && port > 0 ? port : 37241, { stateRoot, staticDir: path.join(__dirname, "dist"), onRestartRequested });
   } catch (error) {
     if (!isAddressInUse(error) || !(await probeBroker(port))) throw error;
     console.log(JSON.stringify({ service: "integrated-power-broker", port, bind: "127.0.0.1", attached: true }));
     return;
   }
   console.log(JSON.stringify({ service: "integrated-power-broker", port: server.port, bind: "127.0.0.1", stateRoot }));
-  const shutdown = () => void server.close().finally(() => process.exit(0));
   process.once("SIGINT", shutdown); process.once("SIGTERM", shutdown);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
-
-function probeBroker(port) {
-  return new Promise((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port, path: "/health", timeout: 500 }, (response) => {
-      let body = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk) => { body += chunk; });
-      response.on("end", () => {
-        try { resolve(response.statusCode === 200 && JSON.parse(body).service === "integrated-power-broker"); }
-        catch { resolve(false); }
-      });
-    });
-    request.on("error", () => resolve(false));
-    request.on("timeout", () => { request.destroy(); resolve(false); });
-  });
-}
-
-function isAddressInUse(error) {
-  return Boolean(error && typeof error === "object" && error.code === "EADDRINUSE");
-}

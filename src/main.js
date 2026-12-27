@@ -5,6 +5,8 @@ import {
   clampPollInterval,
   buildTokenMetric,
   absoluteTokenText,
+  formatQuotaPercentage,
+  isResetCountdownActive,
   buildGaugeTickGradient,
   calculateCapacitySummary,
   localServerBadge,
@@ -20,7 +22,7 @@ import {
   canTriggerPrewarm,
 } from "@shared/quota";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isTauri } from "@tauri-apps/api/core";
+import { isTauri, invoke } from "@tauri-apps/api/core";
 import { classifyCollectionResponse } from "./api-read-state.mjs";
 import {
   renderEcosystemMatrixHtml,
@@ -39,7 +41,7 @@ const API = "http://127.0.0.1:" + BROKER_PORT;
 // ?broker= override in dev) so the label never lies about which process is up.
 {
   const _footer = document.getElementById("broker-footer");
-  if (_footer) _footer.textContent = `v0.16.0 · loopback ${BROKER_PORT}`;
+  if (_footer) _footer.textContent = `v0.17.0 · loopback ${BROKER_PORT}`;
   // Every endpoint label in the settings tab reflects the actual broker port
   // (BROKER_PORT), so dev ?broker=<port> runs never show a stale 37241 URL.
   const _setEndpoint = (id, value) => {
@@ -67,9 +69,13 @@ const quotaSettings = mergeQuotaSettings({
   notifyOnFull: localStorage.getItem("ip_notify_full_tokens") !== "false",
   prewarmModes: {
     antigravity: localStorage.getItem("ip_prewarm_mode_antigravity") || localStorage.getItem("ip_prewarm_mode"),
-    argon: localStorage.getItem("ip_prewarm_mode_argon") || localStorage.getItem("ip_prewarm_mode"),
     opus: localStorage.getItem("ip_prewarm_mode_opus") || localStorage.getItem("ip_prewarm_mode"),
     codex: localStorage.getItem("ip_prewarm_mode_codex") || localStorage.getItem("ip_prewarm_mode"),
+  },
+  weeklyPrewarmModes: {
+    antigravity: localStorage.getItem("ip_prewarm_weekly_mode_antigravity") || "click",
+    opus: localStorage.getItem("ip_prewarm_weekly_mode_opus") || "click",
+    codex: localStorage.getItem("ip_prewarm_weekly_mode_codex") || "click",
   },
 });
 
@@ -92,10 +98,47 @@ const prewarmModelByWindow = {
 };
 let providerDndController = null;
 
+const TOKEN_GRID_STORAGE_KEY = "ip_token_grid_layout";
+const TOKEN_GRID_COLS = 12;
+const TOKEN_GRID_ROW_HEIGHT = 24;
+const TOKEN_GRID_GAP = 10;
+const TOKEN_GRID_MIN_COL_SPAN = 2;
+const TOKEN_GRID_MAX_COL_SPAN = 12;
+const TOKEN_GRID_MIN_ROW_SPAN = 4;
+const TOKEN_GRID_MAX_ROW_SPAN = 40;
+
+function loadTokenGridLayout() {
+  try {
+    const raw = localStorage.getItem(TOKEN_GRID_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function saveTokenGridLayout(layout) {
+  try {
+    if (!layout || Object.keys(layout).length === 0) {
+      localStorage.removeItem(TOKEN_GRID_STORAGE_KEY);
+    } else {
+      localStorage.setItem(TOKEN_GRID_STORAGE_KEY, JSON.stringify(layout));
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
 const state = {
   capabilities: [],
   tasks: [],
   approvals: [],
+  aiOpsSessions: [],
+  aiOpsError: "",
+  aiOpsRecentSessions: [],
+  aiOpsRecentError: "",
   tokenStatus: null,
   previousTokenStatus: null,
   lastFullNotified: false,
@@ -103,12 +146,16 @@ const state = {
   pollInterval: quotaSettings.pollIntervalMs,
   autoStartEnabled: false,
   logs: { path: "", lines: [] },
+  recentEvents: [],
+  lastLoggedHiddenGroupsKey: "",
   mainProvider: "google.antigravity.ide",
   brokerOnline: false,
   lastSyncAt: null,
+  tokenGridLayout: loadTokenGridLayout(),
   tokenStatusError: "",
+  tokenStatusRefreshing: false,
   activeTab: "tokens", // DEFAULT ACTIVE TAB
-  taskFilter: "active", // "active" (pending, running) | "completed" (completed, failed, cancelled)
+  taskFilter: "active", // AI Ops reviewed vs all other statuses; task completed vs non-terminal records.
   activeClarificationTodoId: null,
   // External (user-registered) providers: { id, name, baseUrl, quotaUrl?, apiKey?, defaultModel?, discoverModels, pollMs, enabled }[]
   externalProviders: [],
@@ -121,7 +168,14 @@ const state = {
   workspaces: [],
   quotaSettingsRevision: 0,
   quotaSettingsInitialized: false,
-  quotaSettings: { ...quotaSettings, prewarmModes: { ...quotaSettings.prewarmModes }, notifications: { ...quotaSettings.notifications } },
+  quotaSettings: {
+    ...quotaSettings,
+    prewarmModes: { ...quotaSettings.prewarmModes },
+    weeklyPrewarmModes: { ...quotaSettings.weeklyPrewarmModes },
+    accountPrewarmModes: { ...(quotaSettings.accountPrewarmModes || {}) },
+    accountWeeklyPrewarmModes: { ...(quotaSettings.accountWeeklyPrewarmModes || {}) },
+    notifications: { ...quotaSettings.notifications },
+  },
   brokerHealth: null,
   hubOverview: null,
   hubEcosystem: null,
@@ -131,6 +185,7 @@ const state = {
   hubError: null,
   lastManualPrewarmAt: 0,
   seenPrewarmNotificationIds: new Set(),
+  activePrewarmAccount: "",
 };
 
 const defaults = [
@@ -212,9 +267,9 @@ function applyTheme(themeName) {
   const footerTheme = $("footer-version-theme");
   if (footerTheme) {
     const themeLabels = {
-      titanium: "Integrated Power v0.16.0 · Smoked Titanium Liquid Glass",
-      pearl: "Integrated Power v0.16.0 · Pearl White Liquid Glass",
-      cashmere: "Integrated Power v0.16.0 · Warm Cashmere Stone",
+      titanium: "Integrated Power v0.17.0 · Smoked Titanium Liquid Glass",
+      pearl: "Integrated Power v0.17.0 · Pearl White Liquid Glass",
+      cashmere: "Integrated Power v0.17.0 · Warm Cashmere Stone",
     };
     footerTheme.textContent = themeLabels[chosen] || themeLabels.titanium;
   }
@@ -294,10 +349,10 @@ function applyQuotaSettingsEnvelope(envelope) {
   state.pollInterval = state.quotaSettings.pollIntervalMs;
   state.notifyOnFullTokens = state.quotaSettings.notifyOnFull;
   for (const [prefix, mode] of Object.entries(state.quotaSettings.prewarmModes)) localStorage.setItem(`ip_prewarm_mode_${prefix}`, mode);
+  for (const [prefix, mode] of Object.entries(state.quotaSettings.weeklyPrewarmModes || {})) localStorage.setItem(`ip_prewarm_weekly_mode_${prefix}`, mode);
   localStorage.setItem("ip_poll_interval", String(state.pollInterval));
   localStorage.setItem("ip_notify_full_tokens", String(state.notifyOnFullTokens));
   if ($("setting-poll-interval-select")) $("setting-poll-interval-select").value = String(state.pollInterval);
-  if ($("token-notify-quick-toggle")) $("token-notify-quick-toggle").checked = state.notifyOnFullTokens;
   if ($("setting-token-notify-toggle")) $("setting-token-notify-toggle").checked = state.notifyOnFullTokens;
   if (pollTimer && pollTimerInterval !== state.pollInterval) {
     clearInterval(pollTimer);
@@ -341,18 +396,24 @@ const STALE_BROKER_HINT = "브로커를 재시작하세요 (IDE 브로커: Antig
 
 function setConnection(kind, message) {
   state.brokerOnline = kind === "online";
+  const isOffline = kind === "offline";
+  const badge = $("connection-badge");
+  if (badge) badge.classList.toggle("is-offline", isOffline);
   const dot = $("connection-dot");
   if (dot) dot.className = `connection-dot ${kind === "online" ? "online" : "offline"}`;
   const label = $("connection-label");
   if (label) label.textContent = message;
+  const restartBtn = $("broker-restart-btn");
+  if (restartBtn) restartBtn.hidden = !isOffline;
   const statBroker = $("stat-broker");
-  if (statBroker) statBroker.textContent = kind === "online" ? `가동중 (${BROKER_PORT})` : "연결 끊김";
-  const tbStatus = $("titlebar-broker-status");
-  if (tbStatus) {
-    tbStatus.replaceChildren();
-    const pDot = node("span", undefined, kind === "online" ? "pulse-dot-emerald" : "traffic-dot traffic-red");
-    tbStatus.append(pDot, document.createTextNode(` REST 127.0.0.1:${BROKER_PORT}`));
+  const isStale = Boolean(kind === "online" && state.brokerHealth?.staleBuild);
+  if (statBroker) {
+    statBroker.textContent = kind === "online"
+      ? (isStale ? `가동중 (${BROKER_PORT} · 새 빌드 감지 — 재시작 권장)` : `가동중 (${BROKER_PORT})`)
+      : "연결 끊김";
   }
+  const settingsRestartBtn = $("settings-broker-restart-btn");
+  if (settingsRestartBtn) settingsRestartBtn.classList.toggle("is-stale", isStale);
 }
 
 function currentCapabilities() {
@@ -447,43 +508,79 @@ function checkTokenFullNotification(previous, current) {
   }
 }
 
+function resolveLegacyTabTarget(value) {
+  const normalized = String(value || "tokens").trim().toLowerCase().replace(/^#/, "").replace(/^view-/, "");
+  const routes = {
+    tokens: { view: "tokens" },
+    home: { view: "tokens" },
+    tasks: { view: "tokens", anchor: "workspace-tasks" },
+    "workspace-tasks": { view: "tokens", anchor: "workspace-tasks" },
+    agents: { view: "settings", anchor: "settings-agents" },
+    "settings-agents": { view: "settings", anchor: "settings-agents" },
+    logs: { view: "settings", anchor: "settings-logs" },
+    "settings-logs": { view: "settings", anchor: "settings-logs" },
+    connections: { view: "settings", anchor: "settings-connections" },
+    "settings-connections": { view: "settings", anchor: "settings-connections" },
+    settings: { view: "settings" },
+  };
+  return Object.hasOwn(routes, normalized) ? routes[normalized] : routes.tokens;
+}
+
+function initialTabTarget() {
+  return new URLSearchParams(location.search).get("tab") || location.hash || "tokens";
+}
+
+function logsSectionActive() {
+  return state.activeTab === "settings" && $("settings-logs")?.open === true;
+}
+
 function switchTab(targetTab) {
-  state.activeTab = targetTab;
+  const route = resolveLegacyTabTarget(targetTab);
+  const view = route.view;
+  state.activeTab = view;
+  if (view !== "settings") setTokenCardEditing(false);
   document.querySelectorAll(".nav-link").forEach((link) => {
-    link.classList.toggle("active", link.dataset.section === targetTab);
+    link.classList.toggle("active", link.dataset.section === view);
   });
   document.querySelectorAll(".view-section").forEach((sec) => {
-    sec.classList.toggle("active", sec.id === `view-${targetTab}`);
+    sec.classList.toggle("active", sec.id === `view-${view}`);
   });
 
   const titles = {
-    tokens: { eyebrow: "AI 쿼터 및 토큰 실시간 관제", title: "AI 모델 쿼터 현황 및 리셋 주기" },
-    home: { eyebrow: "통합 관제 센터", title: "PC 상태와 AI 작업을 한곳에서" },
-    agents: { eyebrow: "에이전트 관리", title: "연결된 AI 에이전트 현황 및 진단" },
-    tasks: { eyebrow: "작업 및 승인", title: "멀티 에이전트 작업 위임 및 승인 관리" },
-    logs: { eyebrow: "실시간 진단", title: "Integrated Power 브로커 로그" },
-    settings: { eyebrow: "환경 설정", title: "네트워크, 시작 프로그램 및 알림 설정" },
+    tokens: { eyebrow: "남은 쿼터", title: "토큰·작업" },
+    settings: { eyebrow: route.anchor === "settings-logs" ? "진단" : route.anchor === "settings-agents" ? "연결" : route.anchor === "settings-connections" ? "연결" : "환경", title: "설정" },
   };
-
-  const current = titles[targetTab] || titles.tokens;
+  const current = titles[view] || titles.tokens;
   if ($("page-eyebrow")) $("page-eyebrow").textContent = current.eyebrow;
   if ($("page-title")) $("page-title").textContent = current.title;
 
-  if (targetTab === "logs") void refreshLogs();
+  if (route.anchor) {
+    const anchor = $(route.anchor);
+    const details = anchor?.matches("details") ? anchor : anchor?.closest("details");
+    const wasOpen = details?.open === true;
+    if (details) details.open = true;
+    requestAnimationFrame(() => {
+      anchor?.focus({ preventScroll: true });
+      anchor?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    if (route.anchor === "settings-logs" && (wasOpen || !details)) void refreshLogs();
+  }
 }
 
 const gaugeTicksEnabled = () => localStorage.getItem("ip_gauge_ticks") !== "false";
 
 function renderHomeActivityRings(ts) {
-  const geminiPct = Math.max(0, Math.min(100, ts?.antigravityPercentage ?? 100));
-  const opusPct = Math.max(0, Math.min(100, ts?.opusPercentage ?? 100));
-  const codexPct = Math.max(0, Math.min(100, ts?.codexPercentage ?? 100));
-  const argonPct = Math.max(0, Math.min(100, ts?.argonWeeklyPercentage ?? 100));
+  const hasGemini = typeof ts?.antigravityPercentage === "number" && Number.isFinite(ts.antigravityPercentage);
+  const hasOpus = typeof ts?.opusPercentage === "number" && Number.isFinite(ts.opusPercentage);
+  const hasCodex = typeof ts?.codexPercentage === "number" && Number.isFinite(ts.codexPercentage);
+
+  const geminiPct = hasGemini ? Math.max(0, Math.min(100, ts.antigravityPercentage)) : 0;
+  const opusPct = hasOpus ? Math.max(0, Math.min(100, ts.opusPercentage)) : 0;
+  const codexPct = hasCodex ? Math.max(0, Math.min(100, ts.codexPercentage)) : 0;
 
   const cGemini = 464.95; // 2 * pi * 74
   const cOpus = 364.42;   // 2 * pi * 58
   const cCodex = 263.89;  // 2 * pi * 42
-  const cArgon = 163.36;  // 2 * pi * 26
 
   const setRing = (id, c, pct) => {
     const el = $(id);
@@ -496,47 +593,211 @@ function renderHomeActivityRings(ts) {
   setRing("ring-gemini-fill", cGemini, geminiPct);
   setRing("ring-opus-fill", cOpus, opusPct);
   setRing("ring-codex-fill", cCodex, codexPct);
-  setRing("ring-argon-fill", cArgon, argonPct);
 
-  if ($("ring-metric-gemini")) $("ring-metric-gemini").textContent = `${geminiPct.toFixed(0)}%`;
-  if ($("ring-metric-opus")) $("ring-metric-opus").textContent = `${opusPct.toFixed(0)}%`;
-  if ($("ring-metric-codex")) $("ring-metric-codex").textContent = `${codexPct.toFixed(0)}%`;
-  if ($("ring-metric-argon")) $("ring-metric-argon").textContent = `${argonPct.toFixed(0)}%`;
+  const geminiActive = isResetCountdownActive("5Hours", ts.antigravityResetTime);
+  const opusActive = isResetCountdownActive("5Hours", ts.opusResetTime);
+  const codexActive = isResetCountdownActive("5Hours", ts.codexResetTime);
 
-  const argonRow = $("ring-row-argon");
+  if ($("ring-metric-gemini")) $("ring-metric-gemini").textContent = hasGemini ? `${formatQuotaPercentage(geminiPct, 0, geminiActive)}%` : "미제공";
+  if ($("ring-metric-opus")) $("ring-metric-opus").textContent = hasOpus ? `${formatQuotaPercentage(opusPct, 0, opusActive)}%` : "미제공";
+  if ($("ring-metric-codex")) $("ring-metric-codex").textContent = hasCodex ? `${formatQuotaPercentage(codexPct, 0, codexActive)}%` : "미제공";
+
   const ringCenterStatus = $("ring-center-status");
-  const argonFill = $("ring-argon-fill");
-
-  if (argonPct <= 25) {
-    if (argonRow) {
-      argonRow.classList.add("alert");
-      if ($("ring-metric-argon")) $("ring-metric-argon").textContent = `${argonPct.toFixed(0)}% (경고)`;
-    }
-    if (ringCenterStatus) {
+  if (ringCenterStatus) {
+    const activePcts = [];
+    if (hasGemini) activePcts.push(geminiPct);
+    if (hasOpus) activePcts.push(opusPct);
+    if (hasCodex) activePcts.push(codexPct);
+    const minPct = activePcts.length ? Math.min(...activePcts) : 100;
+    if (minPct <= 15) {
+      ringCenterStatus.textContent = "제한";
+      ringCenterStatus.style.color = "var(--accent-rose)";
+    } else if (minPct <= 30) {
       ringCenterStatus.textContent = "주의";
       ringCenterStatus.style.color = "var(--accent-amber)";
-    }
-    if (argonFill) argonFill.style.stroke = "var(--accent-amber)";
-  } else {
-    if (argonRow) argonRow.classList.remove("alert");
-    if (ringCenterStatus) {
+    } else {
       ringCenterStatus.textContent = "정상";
       ringCenterStatus.style.color = "var(--accent-emerald)";
     }
-    if (argonFill) argonFill.style.stroke = "var(--accent-amber)";
   }
 
   const lcs = ts?.localComputeStatus;
+  const vramLabelEl = $("ring-label-vram");
   if ($("ring-metric-vram")) {
     if (lcs && Array.isArray(lcs.gpus) && lcs.gpus[0]) {
       const g = lcs.gpus[0];
       const usedGb = (g.vramUsedMb / 1024).toFixed(1);
       const totalGb = (g.vramTotalMb / 1024).toFixed(0);
+      if (vramLabelEl) vramLabelEl.textContent = g.name ? `${g.name} VRAM` : "Local GPU VRAM";
       $("ring-metric-vram").textContent = `${usedGb} / ${totalGb} GB`;
     } else {
+      if (vramLabelEl) vramLabelEl.textContent = "Local GPU VRAM";
       $("ring-metric-vram").textContent = "대기 (오프라인)";
     }
   }
+}
+
+function resolveAccountActiveFlags(acc, ideEmail, agy2Email) {
+  const emailLower = acc?.email ? String(acc.email).toLowerCase() : "";
+  const isIdeActive = Boolean(
+    acc?.isIdeActive || (emailLower && ideEmail && emailLower === String(ideEmail).toLowerCase()),
+  );
+  const isAgy2Active = Boolean(
+    acc?.isAgy2Active || (emailLower && agy2Email && emailLower === String(agy2Email).toLowerCase()),
+  );
+  return { isIdeActive, isAgy2Active };
+}
+
+function formatAccountActiveBadge(acc, isIdeActive, isAgy2Active, isLegacyFallback = false) {
+  if (acc?.error) {
+    return { text: "오류", className: "provider-state-tag critical", title: String(acc.error) };
+  }
+  if (isIdeActive && isAgy2Active) {
+    return {
+      text: "Active IDE · 2.0",
+      className: "provider-state-tag online active-both",
+      title: "Antigravity IDE 및 Antigravity 2.0 모두 로그인됨",
+    };
+  }
+  if (isIdeActive) {
+    return {
+      text: "Active IDE",
+      className: "provider-state-tag online active-ide",
+      title: "Antigravity IDE에 로그인됨",
+    };
+  }
+  if (isAgy2Active) {
+    return {
+      text: "Active 2.0",
+      className: "provider-state-tag online active-agy2",
+      title: "Antigravity 2.0에 로그인됨",
+    };
+  }
+  if (acc?.email) {
+    return {
+      text: "연결됨",
+      className: "provider-state-tag",
+      title: "저장된 계정 (현재 IDE/2.0 비활성)",
+    };
+  }
+  if (isLegacyFallback) {
+    return {
+      text: "연결됨",
+      className: "provider-state-tag online",
+      title: "Antigravity 연결됨",
+    };
+  }
+  return {
+    text: "미연결",
+    className: "provider-state-tag",
+    title: "연결된 계정 없음",
+  };
+}
+
+function buildOrderedAntigravityAccounts(rawTs = {}) {
+  const rawAccounts = rawTs?.accounts;
+  const rawEntries = Array.isArray(rawAccounts)
+    ? rawAccounts.filter((a) => a && a.email).map((a) => [a.email, a])
+    : (rawAccounts && typeof rawAccounts === "object" ? Object.entries(rawAccounts) : []);
+
+  const byLower = new Map();
+  for (const [key, acc] of rawEntries) {
+    const email = (acc && acc.email) || key;
+    if (!email) continue;
+    const lower = String(email).toLowerCase();
+    byLower.set(lower, { ...(acc && typeof acc === "object" ? acc : {}), email: String(email) });
+  }
+
+  let ideEmail = rawTs?.activeIdeAccountEmail
+    || [...byLower.values()].find((a) => a.isIdeActive)?.email
+    || "";
+  let agy2Email = rawTs?.activeAgy2AccountEmail
+    || [...byLower.values()].find((a) => a.isAgy2Active)?.email
+    || "";
+
+  if (!ideEmail && !agy2Email && rawTs?.activeAccountEmail) {
+    ideEmail = String(rawTs.activeAccountEmail);
+  }
+
+  if (ideEmail && !byLower.has(String(ideEmail).toLowerCase())) {
+    byLower.set(String(ideEmail).toLowerCase(), { email: String(ideEmail), isIdeActive: true });
+  }
+  if (agy2Email && !byLower.has(String(agy2Email).toLowerCase())) {
+    byLower.set(String(agy2Email).toLowerCase(), { email: String(agy2Email), isAgy2Active: true });
+  }
+
+  const normalized = [...byLower.values()].map((acc) => {
+    const { isIdeActive, isAgy2Active } = resolveAccountActiveFlags(acc, ideEmail, agy2Email);
+    return { ...acc, isIdeActive, isAgy2Active };
+  });
+
+  const ordered = [];
+  const seen = new Set();
+  const pushUnique = (acc) => {
+    if (!acc || !acc.email) return;
+    const lower = String(acc.email).toLowerCase();
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    ordered.push(acc);
+  };
+
+  const ideAcc = normalized.find((a) => a.isIdeActive) || findAccountByEmail(Object.fromEntries(normalized.map((a) => [a.email, a])), ideEmail);
+  const agy2Acc = normalized.find((a) => a.isAgy2Active) || findAccountByEmail(Object.fromEntries(normalized.map((a) => [a.email, a])), agy2Email);
+  pushUnique(ideAcc);
+  pushUnique(agy2Acc);
+
+  const remaining = normalized
+    .filter((a) => !seen.has(String(a.email).toLowerCase()))
+    .sort((a, b) => String(a.email).toLowerCase().localeCompare(String(b.email).toLowerCase()));
+  for (const acc of remaining) pushUnique(acc);
+
+  return { ordered, ideEmail, agy2Email };
+}
+
+function applyAccountCardHeader({ card, pillEl, emailEl, stateEl, errEl, acc, ideEmail, agy2Email, isLegacyFallback = false }) {
+  if (card) {
+    card.dataset.accountEmail = acc?.email || "";
+  }
+  if (pillEl) {
+    const label = acc?.email || "Antigravity";
+    pillEl.textContent = label;
+    pillEl.title = label;
+  }
+  if (emailEl) {
+    emailEl.textContent = "";
+    emailEl.title = "";
+    emailEl.style.display = "none";
+  }
+  if (stateEl) {
+    const { isIdeActive, isAgy2Active } = resolveAccountActiveFlags(acc, ideEmail, agy2Email);
+    const badge = formatAccountActiveBadge(acc, isIdeActive, isAgy2Active, isLegacyFallback);
+    stateEl.textContent = badge.text;
+    stateEl.className = badge.className;
+    stateEl.title = badge.title;
+  }
+  if (errEl) {
+    if (acc?.error) {
+      errEl.textContent = `오류: ${acc.error}`;
+      errEl.style.display = "";
+      errEl.style.fontSize = "11px";
+      errEl.style.color = "var(--accent-rose)";
+      errEl.style.padding = "6px 8px";
+      errEl.style.background = "rgba(239, 68, 68, 0.1)";
+      errEl.style.borderRadius = "6px";
+      errEl.style.marginBottom = "8px";
+    } else {
+      errEl.textContent = "";
+      errEl.style.display = "none";
+    }
+  }
+}
+
+function findAccountByEmail(accountsObj, email) {
+  if (!email || !accountsObj || typeof accountsObj !== "object") return null;
+  if (accountsObj[email]) return accountsObj[email];
+  const lower = String(email).toLowerCase();
+  const match = Object.entries(accountsObj).find(([key]) => String(key).toLowerCase() === lower);
+  return match ? match[1] : null;
 }
 
 function getPrimaryAccount(ts) {
@@ -546,50 +807,42 @@ function getPrimaryAccount(ts) {
   const accountEntries = Object.entries(accountsObj);
   if (!accountEntries.length) return null;
 
+  const byIdeEmail = findAccountByEmail(accountsObj, ts?.activeIdeAccountEmail);
+  if (byIdeEmail) return byIdeEmail;
+
   const ideActive = accountEntries.find(([, a]) => a && a.isIdeActive);
   if (ideActive) return ideActive[1];
 
-  if (ts.activeAccountEmail && accountsObj[ts.activeAccountEmail]) {
-    return accountsObj[ts.activeAccountEmail];
-  }
+  const byAgy2Email = findAccountByEmail(accountsObj, ts?.activeAgy2AccountEmail);
+  if (byAgy2Email) return byAgy2Email;
 
-  return accountEntries[0][1];
+  const agy2Active = accountEntries.find(([, a]) => a && a.isAgy2Active);
+  if (agy2Active) return agy2Active[1];
+
+  const byActiveEmail = findAccountByEmail(accountsObj, ts?.activeAccountEmail);
+  if (byActiveEmail) return byActiveEmail;
+
+  // Never depend on key insertion order (it changes with response timing).
+  return [...accountEntries].sort(([a], [b]) => a.localeCompare(b))[0][1];
 }
 
+const ACCOUNT_SCOPED_QUOTA_KEY = /^(antigravity|argon|opus)/;
+
+// An account's quota is shown only from that account's own entry. The top-level
+// antigravity/argon/opus fields belong to whichever account the IDE picked as
+// primary on that cycle, so they are never used as a substitute (a missing value
+// stays "unavailable" instead of showing another account's number).
 function getPrimaryTokenStatus(ts = {}, primaryAcc) {
   if (!primaryAcc) return ts;
+  const base = Object.fromEntries(
+    Object.entries(ts).filter(([key]) => !ACCOUNT_SCOPED_QUOTA_KEY.test(key)),
+  );
+  const scoped = Object.fromEntries(
+    Object.entries(primaryAcc).filter(([key]) => ACCOUNT_SCOPED_QUOTA_KEY.test(key)),
+  );
   return {
-    ...ts,
-    antigravityPercentage: primaryAcc.antigravityPercentage ?? ts.antigravityPercentage,
-    antigravityResetTime: primaryAcc.antigravityResetTime ?? ts.antigravityResetTime,
-    antigravityTokensLeft: primaryAcc.antigravityTokensLeft ?? ts.antigravityTokensLeft,
-    antigravityMax: primaryAcc.antigravityMax ?? ts.antigravityMax,
-    antigravityEstimatedAbsolute: primaryAcc.antigravityEstimatedAbsolute ?? ts.antigravityEstimatedAbsolute,
-    antigravityWeeklyPercentage: primaryAcc.antigravityWeeklyPercentage ?? ts.antigravityWeeklyPercentage,
-    antigravityWeeklyResetTime: primaryAcc.antigravityWeeklyResetTime ?? ts.antigravityWeeklyResetTime,
-    antigravityWeeklyTokensLeft: primaryAcc.antigravityWeeklyTokensLeft ?? ts.antigravityWeeklyTokensLeft,
-    antigravityWeeklyMax: primaryAcc.antigravityWeeklyMax ?? ts.antigravityWeeklyMax,
-    antigravityWeeklyEstimatedAbsolute: primaryAcc.antigravityWeeklyEstimatedAbsolute ?? ts.antigravityWeeklyEstimatedAbsolute,
-    argonPercentage: primaryAcc.argonPercentage ?? ts.argonPercentage,
-    argonResetTime: primaryAcc.argonResetTime ?? ts.argonResetTime,
-    argonTokensLeft: primaryAcc.argonTokensLeft ?? ts.argonTokensLeft,
-    argonMax: primaryAcc.argonMax ?? ts.argonMax,
-    argonEstimatedAbsolute: primaryAcc.argonEstimatedAbsolute ?? ts.argonEstimatedAbsolute,
-    argonWeeklyPercentage: primaryAcc.argonWeeklyPercentage ?? ts.argonWeeklyPercentage,
-    argonWeeklyResetTime: primaryAcc.argonWeeklyResetTime ?? ts.argonWeeklyResetTime,
-    argonWeeklyTokensLeft: primaryAcc.argonWeeklyTokensLeft ?? ts.argonWeeklyTokensLeft,
-    argonWeeklyMax: primaryAcc.argonWeeklyMax ?? ts.argonWeeklyMax,
-    argonWeeklyEstimatedAbsolute: primaryAcc.argonWeeklyEstimatedAbsolute ?? ts.argonWeeklyEstimatedAbsolute,
-    opusPercentage: primaryAcc.opusPercentage ?? ts.opusPercentage,
-    opusResetTime: primaryAcc.opusResetTime ?? ts.opusResetTime,
-    opusTokensLeft: primaryAcc.opusTokensLeft ?? ts.opusTokensLeft,
-    opusMax: primaryAcc.opusMax ?? ts.opusMax,
-    opusEstimatedAbsolute: primaryAcc.opusEstimatedAbsolute ?? ts.opusEstimatedAbsolute,
-    opusWeeklyPercentage: primaryAcc.opusWeeklyPercentage ?? ts.opusWeeklyPercentage,
-    opusWeeklyResetTime: primaryAcc.opusWeeklyResetTime ?? ts.opusWeeklyResetTime,
-    opusWeeklyTokensLeft: primaryAcc.opusWeeklyTokensLeft ?? ts.opusWeeklyTokensLeft,
-    opusWeeklyMax: primaryAcc.opusWeeklyMax ?? ts.opusWeeklyMax,
-    opusWeeklyEstimatedAbsolute: primaryAcc.opusWeeklyEstimatedAbsolute ?? ts.opusWeeklyEstimatedAbsolute,
+    ...base,
+    ...scoped,
     activeAccountEmail: primaryAcc.email,
   };
 }
@@ -643,9 +896,7 @@ function createQuotaRowSkeleton(windowName, prewarmModel, windowId, hasPrewarm) 
     footer = document.createElement("div");
     footer.className = "quota-window-footer";
     footer.appendChild(countdown);
-
-    const btn = createPrewarmButton(prewarmModel, windowId);
-    footer.appendChild(btn);
+    footer.appendChild(createPrewarmButton(prewarmModel, windowId));
   }
 
   const track = document.createElement("div");
@@ -662,7 +913,7 @@ function createQuotaRowSkeleton(windowName, prewarmModel, windowId, hasPrewarm) 
   return row;
 }
 
-function renderAccountCard(acc, grid, anchorEl) {
+function renderAccountCard(acc, grid, anchorEl, ideEmail = "", agy2Email = "") {
   const slug = acc.email.replace(/[^a-zA-Z0-9_-]/g, "_");
   const cardId = `provider-account-${slug}`;
   const dataProvider = `account:${acc.email}`;
@@ -701,9 +952,9 @@ function renderAccountCard(acc, grid, anchorEl) {
     toggleBtn.className = "provider-toggle apple-tactile";
     toggleBtn.type = "button";
     toggleBtn.dataset.provider = dataProvider;
-    toggleBtn.title = "블록 접기/펼치기";
+    toggleBtn.title = "이 쿼터 카드 숨기기";
     toggleBtn.dataset.ref = "toggle";
-    toggleBtn.textContent = providerVisibility[dataProvider] !== false ? "접기" : "펼치기";
+    toggleBtn.textContent = "숨기기";
 
     header.append(pill, emailTag, stateTag, prewarmBtn, toggleBtn);
 
@@ -720,6 +971,7 @@ function renderAccountCard(acc, grid, anchorEl) {
     // 1. Gemini block
     const geminiBlock = document.createElement("div");
     geminiBlock.className = "model-block";
+    geminiBlock.dataset.modelGroup = "gemini";
     const geminiTitleRow = document.createElement("div");
     geminiTitleRow.className = "model-name-row";
     const geminiH4 = document.createElement("h4");
@@ -730,13 +982,14 @@ function renderAccountCard(acc, grid, anchorEl) {
 
     const gemini5hRow = createQuotaRowSkeleton("5Hours", "antigravity", "gemini-5h", false);
     gemini5hRow.dataset.rowId = "gemini-5h";
-    const geminiWeeklyRow = createQuotaRowSkeleton("Weekly", "antigravity", "gemini-weekly", false);
+    const geminiWeeklyRow = createQuotaRowSkeleton("Weekly", "antigravity", "gemini-weekly", true);
     geminiWeeklyRow.dataset.rowId = "gemini-weekly";
     geminiBlock.append(gemini5hRow, geminiWeeklyRow);
 
     // 2. Argon block
     const argonBlock = document.createElement("div");
     argonBlock.className = "model-block";
+    argonBlock.dataset.modelGroup = "argon";
     argonBlock.style.marginTop = "14px";
     argonBlock.style.paddingTop = "14px";
     argonBlock.style.borderTop = "1px solid var(--glass-border-subtle)";
@@ -757,6 +1010,7 @@ function renderAccountCard(acc, grid, anchorEl) {
     // 3. Claude block
     const claudeBlock = document.createElement("div");
     claudeBlock.className = "model-block";
+    claudeBlock.dataset.modelGroup = "opus";
     claudeBlock.style.marginTop = "14px";
     claudeBlock.style.paddingTop = "14px";
     claudeBlock.style.borderTop = "1px solid var(--glass-border-subtle)";
@@ -770,7 +1024,7 @@ function renderAccountCard(acc, grid, anchorEl) {
 
     const claude5hRow = createQuotaRowSkeleton("5Hours", "opus", "opus-5h", false);
     claude5hRow.dataset.rowId = "opus-5h";
-    const claudeWeeklyRow = createQuotaRowSkeleton("Weekly", "opus", "opus-weekly", false);
+    const claudeWeeklyRow = createQuotaRowSkeleton("Weekly", "opus", "opus-weekly", true);
     claudeWeeklyRow.dataset.rowId = "opus-weekly";
     claudeBlock.append(claude5hRow, claudeWeeklyRow);
 
@@ -784,49 +1038,68 @@ function renderAccountCard(acc, grid, anchorEl) {
     }
   }
 
-  updateAccountCardData(card, acc);
+  updateAccountCardData(card, acc, ideEmail, agy2Email);
   return card;
 }
 
-function updateAccountCardData(card, acc) {
-  const pillEl = card.querySelector('[data-ref="pill"]');
-  if (pillEl) {
-    pillEl.textContent = acc.label || (acc.isIdeActive ? "Antigravity IDE" : "Antigravity 2.0");
-  }
-  const emailEl = card.querySelector('[data-ref="email"]');
-  if (emailEl) {
-    emailEl.textContent = acc.email;
-    emailEl.title = acc.email;
-  }
-  const stateEl = card.querySelector('[data-ref="state"]');
-  if (stateEl) {
-    stateEl.textContent = acc.isIdeActive ? "Active IDE" : (acc.error ? "오류" : "연결됨");
-    stateEl.className = `provider-state-tag${acc.isIdeActive ? " online" : acc.error ? " critical" : ""}`;
-  }
-  const toggleEl = card.querySelector('[data-ref="toggle"]');
-  if (toggleEl) {
-    const visible = providerVisibility[card.dataset.provider] !== false;
-    toggleEl.textContent = visible ? "숨기기" : "보기";
-    toggleEl.classList.toggle("is-off", !visible);
-    card.style.display = visible ? "" : "none";
-  }
+function syncModelBlockVisibility(cardEl, windows) {
+  if (!cardEl) return [];
+  const groups = [
+    {
+      key: "gemini",
+      label: "Gemini",
+      available: !windows["gemini-5h"]?.unavailable || !windows["gemini-weekly"]?.unavailable,
+    },
+    {
+      key: "argon",
+      label: "Argon 4",
+      available: !windows["argon-5h"]?.unavailable || !windows["argon-weekly"]?.unavailable,
+    },
+    {
+      key: "opus",
+      label: "Claude",
+      available: !windows["opus-5h"]?.unavailable || !windows["opus-weekly"]?.unavailable,
+    },
+  ];
+  const hasAny = groups.some((g) => g.available);
+  const hiddenLabels = [];
+  let visibleIdx = 0;
 
-  const errBanner = card.querySelector('[data-ref="errorBanner"]');
-  if (errBanner) {
-    if (acc.error) {
-      errBanner.textContent = `오류: ${acc.error}`;
-      errBanner.style.display = "";
-      errBanner.style.fontSize = "11px";
-      errBanner.style.color = "var(--accent-rose)";
-      errBanner.style.padding = "6px 8px";
-      errBanner.style.background = "rgba(239, 68, 68, 0.1)";
-      errBanner.style.borderRadius = "6px";
-      errBanner.style.marginBottom = "8px";
+  for (const g of groups) {
+    const block = cardEl.querySelector(`.model-block[data-model-group="${g.key}"]`);
+    if (!block) continue;
+    const hide = hasAny && !g.available;
+    block.style.display = hide ? "none" : "";
+    if (hide) {
+      hiddenLabels.push(g.label);
     } else {
-      errBanner.textContent = "";
-      errBanner.style.display = "none";
+      if (visibleIdx === 0) {
+        block.style.marginTop = "0";
+        block.style.paddingTop = "0";
+        block.style.borderTop = "none";
+      } else {
+        block.style.marginTop = "14px";
+        block.style.paddingTop = "14px";
+        block.style.borderTop = "1px solid var(--glass-border-subtle)";
+      }
+      visibleIdx += 1;
     }
   }
+  return hiddenLabels;
+}
+
+function updateAccountCardData(card, acc, ideEmail = "", agy2Email = "") {
+  applyAccountCardHeader({
+    card,
+    pillEl: card.querySelector('[data-ref="pill"]'),
+    emailEl: card.querySelector('[data-ref="email"]'),
+    stateEl: card.querySelector('[data-ref="state"]'),
+    errEl: card.querySelector('[data-ref="errorBanner"]'),
+    acc,
+    ideEmail,
+    agy2Email,
+    isLegacyFallback: false,
+  });
 
   const accTs = getPrimaryTokenStatus({}, acc);
   const windows = {
@@ -851,7 +1124,7 @@ function updateAccountCardData(card, acc) {
         ? noDataText
         : m.isWeeklyExhausted
           ? "0.00% remaining (Weekly exhausted)"
-          : `${m.percentage.toFixed(2)}% remaining`;
+          : `${formatQuotaPercentage(m.percentage, 2, m.isActiveCountdown)}% remaining`;
       valEl.title = m.tooltip || "";
     }
     const countdownEl = row.querySelector(".window-countdown");
@@ -864,16 +1137,9 @@ function updateAccountCardData(card, acc) {
       const model = prewarmModelByWindow[id];
       const windowType = id.endsWith("-weekly") ? "weekly" : "5h";
       const target = PREWARM_TARGETS.find((c) => c.model === model && (c.window === windowType || (!c.window && windowType === "5h")));
-      let allowed = Boolean(target && canTriggerPrewarm(m));
-      let activeWindowId = id;
-      if (!allowed && id === "gemini-5h" && windows["gemini-weekly"] && canTriggerPrewarm(windows["gemini-weekly"])) {
-        allowed = true;
-        activeWindowId = "gemini-weekly";
-      } else if (!allowed && id === "opus-5h" && windows["opus-weekly"] && canTriggerPrewarm(windows["opus-weekly"])) {
-        allowed = true;
-        activeWindowId = "opus-weekly";
-      }
-      const activeMetric = activeWindowId !== id ? windows[activeWindowId] : m;
+      const allowed = Boolean(target && canTriggerPrewarm(m));
+      const activeWindowId = id;
+      const activeMetric = m;
       const reason = activeMetric.unavailable
         ? "쿼터 정보를 확인할 수 없습니다."
         : activeMetric.isWeeklyExhausted
@@ -922,9 +1188,10 @@ function updateAccountCardData(card, acc) {
       tokensEl.textContent = text || "";
     }
   }
+  return syncModelBlockVisibility(card, windows);
 }
 
-function updateProviderMetrics(prefix, accTs, email) {
+function updateProviderMetrics(prefix, accTs, email, cardEl) {
   const windows = {
     "gemini-5h": buildTokenMetric("5Hours", accTs, "antigravity", "Gemini 5Hours", "antigravityWeekly"),
     "gemini-weekly": buildTokenMetric("Weekly", accTs, "antigravityWeekly", "Gemini Weekly"),
@@ -946,7 +1213,7 @@ function updateProviderMetrics(prefix, accTs, email) {
         ? noDataText
         : m.isWeeklyExhausted
           ? "0.00% remaining (Weekly exhausted)"
-          : `${m.percentage.toFixed(2)}% remaining`;
+          : `${formatQuotaPercentage(m.percentage, 2, m.isActiveCountdown)}% remaining`;
       label.title = m.tooltip || "";
     }
     const reset = $(`reset-${elId}`);
@@ -961,16 +1228,9 @@ function updateProviderMetrics(prefix, accTs, email) {
       const model = prewarmModelByWindow[id];
       const windowType = id.endsWith("-weekly") ? "weekly" : "5h";
       const target = PREWARM_TARGETS.find((c) => c.model === model && (c.window === windowType || (!c.window && windowType === "5h")));
-      let allowed = Boolean(target && canTriggerPrewarm(m));
-      let activeWindowId = id;
-      if (!allowed && id === "gemini-5h" && windows["gemini-weekly"] && canTriggerPrewarm(windows["gemini-weekly"])) {
-        allowed = true;
-        activeWindowId = "gemini-weekly";
-      } else if (!allowed && id === "opus-5h" && windows["opus-weekly"] && canTriggerPrewarm(windows["opus-weekly"])) {
-        allowed = true;
-        activeWindowId = "opus-weekly";
-      }
-      const activeMetric = activeWindowId !== id ? windows[activeWindowId] : m;
+      const allowed = Boolean(target && canTriggerPrewarm(m));
+      const activeWindowId = id;
+      const activeMetric = m;
       const reason = activeMetric.unavailable
         ? "쿼터 정보를 확인할 수 없습니다."
         : activeMetric.isWeeklyExhausted
@@ -1019,6 +1279,7 @@ function updateProviderMetrics(prefix, accTs, email) {
       abs.textContent = text || "";
     }
   }
+  return syncModelBlockVisibility(cardEl, windows);
 }
 
 function renderTokens() {
@@ -1026,78 +1287,60 @@ function renderTokens() {
   if (barEl) barEl.style.display = "none";
 
   const rawTs = state.tokenStatus || {};
-  const accountsObj = Array.isArray(rawTs.accounts)
-    ? Object.fromEntries(rawTs.accounts.map((a) => [a.email, a]))
-    : (rawTs.accounts && typeof rawTs.accounts === "object" ? rawTs.accounts : {});
-  const accountEntries = Object.entries(accountsObj);
+  const { ordered: orderedAccounts, ideEmail, agy2Email } = buildOrderedAntigravityAccounts(rawTs);
 
-  // 1. Identify Dedicated Blocks: Antigravity IDE & Antigravity 2.0
-  const ideAcc = accountsObj["yip1004@gmail.com"]
-    || accountEntries.find(([, a]) => a && a.isIdeActive)?.[1]
-    || { email: "yip1004@gmail.com", isIdeActive: true };
-
-  const agy2Acc = accountsObj["egg.r0000@gmail.com"]
-    || accountEntries.find(([, a]) => a && !a.isIdeActive && a.email !== ideAcc.email)?.[1]
-    || { email: "egg.r0000@gmail.com", isIdeActive: false };
-
-  // Activity rings on Home follow active IDE account
-  const primaryAcc = ideAcc;
+  // Activity rings on Home follow primary active account (IDE -> 2.0 -> alphabetical)
+  const primaryAcc = orderedAccounts[0] || getPrimaryAccount(rawTs);
   const ts = getPrimaryTokenStatus(rawTs, primaryAcc);
   renderHomeActivityRings(ts);
 
-  // 2. Update Group 1: Antigravity IDE (#provider-antigravity)
-  const agyPill = $("antigravity-provider-pill") || document.querySelector("#provider-antigravity .provider-pill");
-  if (agyPill) agyPill.textContent = "Antigravity IDE";
-  const agyEmail = $("antigravity-account-email") || document.querySelector("#provider-antigravity .account-email-tag");
-  if (agyEmail) {
-    agyEmail.textContent = ideAcc.email || "yip1004@gmail.com";
-    agyEmail.title = ideAcc.email || "yip1004@gmail.com";
-    agyEmail.style.display = "";
-  }
-  const agyState = $("antigravity-provider-state-tag") || document.querySelector("#provider-antigravity .provider-state-tag");
-  if (agyState) {
-    agyState.textContent = ideAcc.isIdeActive ? "Active IDE" : (ideAcc.error ? "오류" : "연결됨");
-    agyState.className = `provider-state-tag${ideAcc.isIdeActive ? " online" : ideAcc.error ? " critical" : ""}`;
-  }
-  const agyErr = $("antigravity-account-error");
-  if (agyErr) {
-    if (ideAcc?.error) {
-      agyErr.textContent = `오류: ${ideAcc.error}`;
-      agyErr.style.display = "";
-    } else {
-      agyErr.textContent = "";
-      agyErr.style.display = "none";
-    }
-  }
-  const ideTs = getPrimaryTokenStatus(rawTs, ideAcc);
-  updateProviderMetrics("", ideTs, ideAcc.email);
+  // 2. Update Slot 1 (#provider-antigravity) — account-centric banner + dynamic IDE/2.0 ACTIVE badge
+  const slot1Acc = orderedAccounts[0] || null;
+  const card1 = $("provider-antigravity");
+  applyAccountCardHeader({
+    card: card1,
+    pillEl: $("antigravity-provider-pill") || document.querySelector("#provider-antigravity .provider-pill"),
+    emailEl: $("antigravity-account-email") || document.querySelector("#provider-antigravity .account-email-tag"),
+    stateEl: $("antigravity-provider-state-tag") || document.querySelector("#provider-antigravity .provider-state-tag"),
+    errEl: $("antigravity-account-error"),
+    acc: slot1Acc,
+    ideEmail,
+    agy2Email,
+    isLegacyFallback: orderedAccounts.length === 0,
+  });
+  const hiddenEntries = [];
+  const slot1Ts = orderedAccounts.length === 0
+    ? rawTs
+    : (slot1Acc ? getPrimaryTokenStatus(rawTs, slot1Acc) : {});
+  const slot1Hidden = updateProviderMetrics("", slot1Ts, slot1Acc?.email, card1);
+  if (slot1Hidden.length) hiddenEntries.push(`${slot1Acc?.email || "default"}=[${slot1Hidden.join(", ")}]`);
 
-  // 3. Update Group 1B: Antigravity 2.0 (#provider-antigravity-2)
-  const agy2Pill = $("antigravity-2-provider-pill") || document.querySelector("#provider-antigravity-2 .provider-pill");
-  if (agy2Pill) agy2Pill.textContent = "Antigravity 2.0";
-  const agy2Email = $("antigravity-2-account-email") || document.querySelector("#provider-antigravity-2 .account-email-tag");
-  if (agy2Email) {
-    agy2Email.textContent = agy2Acc.email || "egg.r0000@gmail.com";
-    agy2Email.title = agy2Acc.email || "egg.r0000@gmail.com";
-    agy2Email.style.display = "";
-  }
-  const agy2State = $("antigravity-2-provider-state-tag") || document.querySelector("#provider-antigravity-2 .provider-state-tag");
-  if (agy2State) {
-    agy2State.textContent = agy2Acc.isIdeActive ? "Active IDE" : (agy2Acc.error ? "오류" : "연결됨");
-    agy2State.className = `provider-state-tag${agy2Acc.isIdeActive ? " online" : agy2Acc.error ? " critical" : ""}`;
-  }
-  const agy2Err = $("antigravity-2-account-error");
-  if (agy2Err) {
-    if (agy2Acc?.error) {
-      agy2Err.textContent = `오류: ${agy2Acc.error}`;
-      agy2Err.style.display = "";
-    } else {
-      agy2Err.textContent = "";
-      agy2Err.style.display = "none";
+  // 3. Update Slot 2 (#provider-antigravity-2) — visible only when 2+ distinct accounts exist
+  const slot2Acc = orderedAccounts[1] || null;
+  const card2 = $("provider-antigravity-2");
+  if (slot2Acc) {
+    if (card2) {
+      card2.dataset.slotEmpty = "false";
+      card2.style.display = "";
     }
+    applyAccountCardHeader({
+      card: card2,
+      pillEl: $("antigravity-2-provider-pill") || document.querySelector("#provider-antigravity-2 .provider-pill"),
+      emailEl: $("antigravity-2-account-email") || document.querySelector("#provider-antigravity-2 .account-email-tag"),
+      stateEl: $("antigravity-2-provider-state-tag") || document.querySelector("#provider-antigravity-2 .provider-state-tag"),
+      errEl: $("antigravity-2-account-error"),
+      acc: slot2Acc,
+      ideEmail,
+      agy2Email,
+      isLegacyFallback: false,
+    });
+    const slot2Hidden = updateProviderMetrics("agy2", getPrimaryTokenStatus(rawTs, slot2Acc), slot2Acc.email, card2);
+    if (slot2Hidden.length) hiddenEntries.push(`${slot2Acc.email}=[${slot2Hidden.join(", ")}]`);
+  } else if (card2) {
+    card2.dataset.slotEmpty = "true";
+    card2.dataset.accountEmail = "";
+    card2.style.display = "none";
   }
-  const agy2Ts = getPrimaryTokenStatus(rawTs, agy2Acc);
-  updateProviderMetrics("agy2", agy2Ts, agy2Acc.email);
 
   // 4. Update Group 2: OpenAI (Codex 5h & Weekly)
   const noDataText = state.tokenStatusError ? "쿼터 갱신 실패" : "쿼터 대기 중";
@@ -1112,7 +1355,7 @@ function renderTokens() {
         ? noDataText
         : m.isWeeklyExhausted
           ? "0.00% remaining (Weekly exhausted)"
-          : `${m.percentage.toFixed(2)}% remaining`;
+          : `${formatQuotaPercentage(m.percentage, 2, m.isActiveCountdown)}% remaining`;
       label.title = m.tooltip || "";
     }
     const reset = $(`reset-${id}`);
@@ -1177,10 +1420,7 @@ function renderTokens() {
 
   // 5. Render any remaining 3rd+ accounts dynamically
   const grid = document.querySelector(".token-providers-grid");
-  const knownEmails = new Set([ideAcc.email, agy2Acc.email].filter(Boolean));
-  const otherAccounts = accountEntries
-    .filter(([email]) => !knownEmails.has(email))
-    .map(([, acc]) => acc);
+  const otherAccounts = orderedAccounts.slice(2);
 
   const validSlugs = new Set();
   if (grid) {
@@ -1189,7 +1429,16 @@ function renderTokens() {
       if (!acc || !acc.email) continue;
       const slug = acc.email.replace(/[^a-zA-Z0-9_-]/g, "_");
       validSlugs.add(slug);
-      renderAccountCard(acc, grid, openaiCard);
+      const card = renderAccountCard(acc, grid, openaiCard, ideEmail, agy2Email);
+      const extraHidden = card ? syncModelBlockVisibility(card, {
+        "gemini-5h": { unavailable: acc.antigravityPercentage == null },
+        "gemini-weekly": { unavailable: acc.antigravityWeeklyPercentage == null },
+        "argon-5h": { unavailable: acc.argonPercentage == null },
+        "argon-weekly": { unavailable: acc.argonWeeklyPercentage == null },
+        "opus-5h": { unavailable: acc.opusPercentage == null },
+        "opus-weekly": { unavailable: acc.opusWeeklyPercentage == null },
+      }) : [];
+      if (extraHidden.length) hiddenEntries.push(`${acc.email}=[${extraHidden.join(", ")}]`);
     }
 
     grid.querySelectorAll(":scope > [id^='provider-account-']").forEach((el) => {
@@ -1198,6 +1447,14 @@ function renderTokens() {
         el.remove();
       }
     });
+  }
+
+  const hiddenKey = hiddenEntries.join("; ");
+  if (hiddenKey !== state.lastLoggedHiddenGroupsKey) {
+    state.lastLoggedHiddenGroupsKey = hiddenKey;
+    if (hiddenKey) {
+      recordRecentEvent(`미제공 쿼터 그룹 자동 숨김 (API 미반환): ${hiddenKey}`);
+    }
   }
 
   if (providerDndController) {
@@ -1213,8 +1470,8 @@ function renderTokens() {
     if (summary) {
       const toneClass = `summary-${capacityTone(summary.lowest.percentage)}`;
       summaryEl.append(
-        node("span", `Best: ${summary.strongest.label} ${summary.strongest.percentage.toFixed(0)}%`, "summary-pill"),
-        node("span", `Lowest: ${summary.lowest.label} ${summary.lowest.percentage.toFixed(0)}%`, `summary-pill ${toneClass}`),
+        node("span", `남은 쿼터 최대: ${summary.strongest.label} ${summary.strongest.percentage.toFixed(0)}%`, "summary-pill"),
+        node("span", `남은 쿼터 최소: ${summary.lowest.label} ${summary.lowest.percentage.toFixed(0)}%`, `summary-pill ${toneClass}`),
       );
       summaryEl.style.display = "";
     } else {
@@ -1224,20 +1481,23 @@ function renderTokens() {
 
   renderPrewarmToolbar();
 
-  const codexTag = $("codex-status-tag");
+  const codexTag = $("openai-status-tag");
   if (codexTag) {
     const codexWorking = ts.codexState === "working";
-    codexTag.textContent = ts.codexState
-      ? (codexWorking ? "작업 중" : "대기")
-      : "확인중";
-    codexTag.className = `provider-state-tag ${codexWorking ? "online" : ""}`;
+    const existingText = codexTag.textContent || "";
+    const planMatch = existingText.match(/^(구독:\s*[^·]+)/);
+    const planPrefix = ts.codexPlan
+      ? `구독: ${ts.codexPlan}`
+      : (planMatch ? planMatch[1].trim() : "구독: Plus");
+    codexTag.textContent = codexWorking ? `${planPrefix} · 작업 중` : planPrefix;
+    codexTag.className = `provider-state-tag ${codexWorking ? "online" : ""}`.trim();
   }
 
   const routingLabel = { normal: "정상", degraded: "저하", restricted: "제한", critical: "제한", unknown: "확인중" };
   const routing = ts.taskRouting || ts.recommendedTaskWeight || "unknown";
   const routingBadge = $("task-routing-badge");
   if (routingBadge) {
-    const cssClass = routing === "unknown" ? "" : routing === "critical" ? "restricted" : routing;
+    const cssClass = routing === "critical" ? "restricted" : routing;
     routingBadge.className = `task-routing-pill ${cssClass}`.trim();
     routingBadge.textContent = routingLabel[routing] || routing;
   }
@@ -1396,9 +1656,9 @@ function renderTokens() {
   const actList = $("token-activity-list");
   if (actList) {
     actList.replaceChildren();
-    const activities = Array.isArray(ts.activity) && ts.activity.length ? ts.activity : [
-      "브로커에서 활동 기록을 받아오지 못했습니다.",
-    ];
+    const baseActivities = Array.isArray(ts.activity) ? ts.activity : [];
+    const merged = [...state.recentEvents, ...baseActivities.filter((a) => !state.recentEvents.includes(a))].slice(0, 20);
+    const activities = merged.length ? merged : ["브로커에서 활동 기록을 받아오지 못했습니다."];
     for (const act of activities) {
       actList.append(node("li", `• ${act}`));
     }
@@ -1406,11 +1666,12 @@ function renderTokens() {
   if ($("token-last-updated")) {
     const t = state.lastSyncAt ? state.lastSyncAt.toLocaleTimeString() : "—";
     $("token-last-updated").textContent = state.brokerOnline
-      ? `마지막 동기화: ${t} · 실시간 연동됨`
+      ? (state.tokenStatusRefreshing ? `마지막 동기화: ${t} · 갱신 중…` : `마지막 동기화: ${t} · 실시간 연동됨`)
       : `브로커 오프라인 — 마지막 동기화: ${t}`;
   }
 
   renderHomeActivityRings(ts);
+  applyTokenGridLayout();
 }
 
 function renderMainAgent() {
@@ -1457,16 +1718,8 @@ function renderMainAgent() {
   if (actions) {
     actions.replaceChildren();
     if (selectedGroup.key === "chatgpt") {
-      actions.append(
-        button("📋 ChatGPT HTTP URL 복사", "button primary copy-chatgpt-mcp apple-tactile"),
-        button("📋 STDIO 경로 복사", "button secondary copy-chatgpt-stdio apple-tactile"),
-      );
-    } else if (selectedGroup.key === "claude") {
-      actions.append(
-        button("⚡ Claude Desktop 자동 등록", "button primary register-claude apple-tactile"),
-        button("📋 설정 JSON 복사", "button secondary copy-claude-mcp apple-tactile"),
-      );
-    } else {
+      actions.append(button("📋 STDIO 경로 복사", "button secondary copy-chatgpt-stdio apple-tactile"));
+    } else if (selectedGroup.key !== "claude") {
       const copyJsonButton = node("button", undefined, "button secondary copy-generic-mcp apple-tactile");
       copyJsonButton.type = "button";
       copyJsonButton.setAttribute("aria-label", "MCP 설정 JSON 복사");
@@ -1480,9 +1733,18 @@ function renderMainAgent() {
 function renderHomeStats() {
   const groups = brandGroups();
   const availableCount = groups.filter((g) => g.items.some((c) => c.available)).length;
+  const activeTaskCount = state.tasks.filter((task) => !["completed", "failed", "cancelled"].includes(task.status)).length;
+  const failedTaskCount = state.tasks.filter((task) => task.status === "failed").length;
+  const questionCount = state.hubTodos.filter((todo) => {
+    if (todo.status !== "needs_clarification" || !Array.isArray(todo.clarificationAnswers)) return false;
+    const answeredIds = new Set(todo.clarificationAnswers.filter((answer) => answer.answer?.trim()).map((answer) => answer.id));
+    return (todo.clarificationQuestions || []).some((question) => !question.answer?.trim() && !answeredIds.has(question.id));
+  }).length;
   if ($("stat-agents")) $("stat-agents").textContent = `${availableCount} / 5개`;
-  if ($("stat-tasks")) $("stat-tasks").textContent = `${state.tasks.length}건`;
+  if ($("stat-tasks")) $("stat-tasks").textContent = `${activeTaskCount}건`;
   if ($("stat-approvals")) $("stat-approvals").textContent = `${state.approvals.length}건`;
+  if ($("home-questions-count")) $("home-questions-count").textContent = `${questionCount}건`;
+  if ($("home-failed-count")) $("home-failed-count").textContent = `${failedTaskCount}건`;
 }
 
 function renderAgents() {
@@ -1505,16 +1767,6 @@ function renderAgents() {
     const desc = node("div", first.model ? `모델: ${first.model}` : safeText(first.reason, "공식 연결 경로"), "agent-card-meta");
     card.append(desc);
 
-    const act = node("div", undefined, "agent-quick-actions");
-    if (group.key === "chatgpt") {
-      act.append(button("📋 HTTP URL", "button secondary copy-chatgpt-mcp apple-tactile"));
-    } else if (group.key === "claude") {
-      act.append(button("⚡ 자동 등록", "button primary register-claude apple-tactile"));
-    } else {
-      const rep = brandRepresentative(group);
-      act.append(button("선택", "button secondary select-main-btn apple-tactile", { provider: rep.provider }));
-    }
-    card.append(act);
     target.append(card);
   }
 }
@@ -1530,12 +1782,14 @@ function renderTasks() {
     });
 
     if (!filteredTasks.length) {
-      taskTarget.append(node("div", state.taskFilter === "completed" ? "완료된 작업 기록이 없습니다." : "진행 중인 작업이 없습니다.", "empty-card"));
+      taskTarget.append(node("div", state.taskFilter === "completed" ? "완료된 작업 기록이 없습니다." : "완료되지 않은 작업이 없습니다.", "empty-card"));
     } else {
       for (const item of filteredTasks) {
         const itemCard = node("div", undefined, "card task-card liquid-card");
-        itemCard.append(node("strong", item.title || item.id));
-        itemCard.append(node("p", item.goal || ""));
+        const title = String(item.title || item.id || "").trim();
+        const goal = String(item.goal || "").trim();
+        itemCard.append(node("strong", title));
+        if (goal && goal !== title) itemCard.append(node("p", goal));
         const supervisor = item.originProvider
           ? (AGENT_BRAND_LABELS[AGENT_BRANDS[item.originProvider]] || item.originProvider)
           : "-";
@@ -1571,6 +1825,160 @@ function renderTasks() {
   }
 }
 
+function aiOpsPreview(session) {
+  const summary = session?.review_summary;
+  if (!summary) return "";
+  const knowledge = Array.isArray(summary.knowledge) ? summary.knowledge : [];
+  const candidates = summary.has_mistake
+    ? [summary.mistake, summary.prevention, ...knowledge, summary.task_type]
+    : [...knowledge, summary.prevention, summary.task_type];
+  return candidates.find((value) => typeof value === "string" && value.trim())?.trim() || "";
+}
+
+function aiOpsVerdict(session) {
+  const summary = session?.review_summary;
+  if (!summary) return "감리 정보 없음";
+  if (summary.has_mistake) return "문제 발견";
+  return summary.should_save ? "참고 사항 기록" : "특이 사항 없음";
+}
+
+function aiOpsDetails(session, openKeys) {
+  const details = node("details", undefined, "ai-ops-details");
+  details.dataset.aiOpsReviewKey = session.session_id;
+  details.open = openKeys.has(session.session_id);
+  details.append(node("summary", "상세 보기"));
+  const content = node("div", undefined, "ai-ops-details-content");
+  const summary = session.review_summary;
+  if (summary) {
+    if (summary.has_mistake && summary.mistake) content.append(node("p", `문제: ${summary.mistake}`, "ai-ops-detail-text"));
+    if (!summary.has_mistake) content.append(node("p", "문제 여부: 특이 사항 없음", "ai-ops-detail-text"));
+    if (summary.prevention) content.append(node("p", `예방: ${summary.prevention}`, "ai-ops-detail-text"));
+    const knowledge = Array.isArray(summary.knowledge) ? summary.knowledge : [];
+    knowledge.slice(0, 3).forEach((item, index) => content.append(node("p", `지식 ${index + 1}: ${item}`, "ai-ops-detail-text")));
+    if (summary.task_type) content.append(node("p", `작업 유형: ${summary.task_type}`, "ai-ops-detail-meta"));
+    if (summary.review_date) content.append(node("p", `감리 날짜: ${summary.review_date}`, "ai-ops-detail-meta"));
+  }
+  if (session.model) content.append(node("p", `작업 모델: ${Array.isArray(session.model) ? session.model.join(", ") : session.model}`, "ai-ops-detail-meta"));
+  if (session.native_id) content.append(node("p", `세션 ID: ${session.native_id}`, "ai-ops-detail-meta"));
+  if (session.linked_task_id) content.append(node("p", `연결 작업: ${session.linked_task_id} · ${session.linked_task_status || "상태 미확인"}`, "ai-ops-detail-meta"));
+  if (!content.childElementCount) content.append(node("p", "표시할 추가 내용이 없습니다.", "ai-ops-detail-meta"));
+  details.append(content);
+  return details;
+}
+
+function renderAiOpsRecentResults(allSessions) {
+  const target = $("ai-ops-recent-results");
+  const count = $("ai-ops-recent-count");
+  if (!target) return;
+  const openKeys = new Set([...target.querySelectorAll("details[data-ai-ops-review-key]")].filter((item) => item.open).map((item) => item.dataset.aiOpsReviewKey));
+  const reviewed = allSessions.filter((session) => session.audit_status === "reviewed")
+    .sort((a, b) => {
+      const dateA = Date.parse(a.review_summary?.review_date || a.last_activity_at || a.started_at || "") || 0;
+      const dateB = Date.parse(b.review_summary?.review_date || b.last_activity_at || b.started_at || "") || 0;
+      const activityA = Date.parse(a.last_activity_at || a.started_at || "") || 0;
+      const activityB = Date.parse(b.last_activity_at || b.started_at || "") || 0;
+      return dateB - dateA || activityB - activityA;
+    }).slice(0, 3);
+  if (count) count.textContent = `검토 결과 ${reviewed.length}건`;
+  const renderKey = JSON.stringify({ error: state.aiOpsRecentError, reviewed: reviewed.map((session) => ({
+    session_id: session.session_id, tool: session.tool, project_name: session.project_name,
+    model: session.model, review_summary: session.review_summary,
+  })) });
+  if (target.dataset.renderKey === renderKey) return;
+  target.dataset.renderKey = renderKey;
+  target.replaceChildren();
+  if (state.aiOpsRecentError) {
+    target.append(node("p", `전체 워크스페이스 감리 결과를 불러오지 못했습니다. ${state.aiOpsRecentError}`, "ai-ops-recent-empty api-read-state"));
+    return;
+  }
+  if (!reviewed.length) {
+    target.append(node("p", "아직 저장된 감리 결과가 없습니다.", "ai-ops-recent-empty muted"));
+    return;
+  }
+  for (const session of reviewed) {
+    const item = node("article", undefined, "ai-ops-recent-item");
+    const heading = node("div", undefined, "ai-ops-recent-item-heading");
+    heading.append(node("strong", session.project_name || session.tool || "AI session", "ai-ops-recent-project"));
+    heading.append(node("span", aiOpsVerdict(session), `ai-ops-verdict ${session.review_summary?.has_mistake ? "has-issue" : "no-issue"}`));
+    item.append(heading);
+    if (session.project_name && session.tool) item.append(node("p", session.tool, "ai-ops-recent-tool muted"));
+    const preview = aiOpsPreview(session);
+    if (preview) item.append(node("p", preview, "ai-ops-recent-preview"));
+    else if (!session.review_summary?.has_mistake) item.append(node("p", "특이 사항 없음", "ai-ops-recent-preview"));
+    item.append(aiOpsDetails(session, openKeys));
+    target.append(item);
+  }
+}
+
+function renderAiOpsSessions() {
+  const target = $("ai-ops-sessions");
+  const count = $("ai-ops-sessions-count");
+  const allSessions = Array.isArray(state.aiOpsSessions) ? state.aiOpsSessions : [];
+  renderAiOpsRecentResults(Array.isArray(state.aiOpsRecentSessions) ? state.aiOpsRecentSessions : []);
+  if (!target) return;
+  const openKeys = new Set([...target.querySelectorAll("details[data-ai-ops-review-key]")].filter((item) => item.open).map((item) => item.dataset.aiOpsReviewKey));
+  const sessions = allSessions.filter((session) => state.taskFilter === "completed"
+    ? session.audit_status === "reviewed"
+    : session.audit_status !== "reviewed");
+  if (count) {
+    const unconfirmedCount = sessions.filter((item) => item.audit_status === "termination_unconfirmed").length;
+    count.textContent = state.taskFilter === "completed"
+      ? `감리 완료 ${sessions.length}건`
+      : `감리 대기·진행 ${sessions.length}건${unconfirmedCount ? ` · 종료 미확인 ${unconfirmedCount}건 포함` : ""}`;
+    count.className = `status-pill ${sessions.some((item) => item.audit_eligible) ? "waiting" : "available"}`;
+  }
+  const activeFilter = $("filter-tasks-active");
+  const completedFilter = $("filter-tasks-completed");
+  if (activeFilter) activeFilter.setAttribute("aria-pressed", String(state.taskFilter !== "completed"));
+  if (completedFilter) completedFilter.setAttribute("aria-pressed", String(state.taskFilter === "completed"));
+  const filterSummary = $("task-filter-summary");
+  if (filterSummary) {
+    const visibleTasks = state.tasks.filter((item) => {
+      const done = item.status === "completed" || item.status === "failed" || item.status === "cancelled";
+      return state.taskFilter === "completed" ? done : !done;
+    }).length;
+    const summaryText = `${state.taskFilter === "completed" ? "완료·기록" : "진행·대기"}: 작업 ${visibleTasks}건 · AI 세션 ${sessions.length}건`;
+    if (filterSummary.textContent !== summaryText) filterSummary.textContent = summaryText;
+  }
+  target.replaceChildren();
+  if (state.aiOpsError) {
+    target.append(node("div", `AI 세션 상태 조회 실패: ${state.aiOpsError}`, "empty-card api-read-state"));
+    return;
+  }
+  if (!sessions.length) {
+    target.append(node("div", state.taskFilter === "completed" ? "검토가 완료된 AI 세션이 없습니다." : "진행 중이거나 대기 중인 AI 세션이 없습니다.", "empty-card"));
+    return;
+  }
+  const statusLabels = {
+    termination_unconfirmed: "종료 미확인",
+    terminal_time_unknown: "종료 시각 미확인",
+    waiting_terminal_grace: "종료 확인 · 감리 대기",
+    review_pending: "감리 대기열",
+    reviewed: "감리 완료",
+    broker_running: "브로커 작업 실행 중",
+    broker_approval_waiting: "브로커 승인 대기",
+    broker_not_terminal: "브로커 종료 대기",
+    broker_terminal_awaiting_audit: "브로커 종료 · 감리 대기",
+    requires_fresh_terminal: "새 종료 증거 필요",
+  };
+  for (const session of sessions) {
+    const card = node("article", undefined, "card task-card liquid-card ai-ops-session-card");
+    const heading = node("div", undefined, "ai-ops-session-heading");
+    heading.append(node("strong", session.project_name || session.tool || "AI session", "ai-ops-session-project"));
+    heading.append(node("span", statusLabels[session.audit_status] || "상태 미확인", "status-pill waiting"));
+    card.append(heading);
+    if (session.project_name && session.tool) card.append(node("p", session.tool, "muted ai-ops-session-tool"));
+    if (session.review_summary) {
+      card.append(node("p", aiOpsVerdict(session), `ai-ops-session-verdict ${session.review_summary.has_mistake ? "has-issue" : "no-issue"}`));
+      const preview = aiOpsPreview(session);
+      if (preview) card.append(node("p", preview, "ai-ops-session-preview"));
+    }
+    if (session.last_activity_at) card.append(node("p", `최근 활동: ${session.last_activity_at}`, "muted ai-ops-wrap"));
+    card.append(aiOpsDetails(session, openKeys));
+    target.append(card);
+  }
+}
+
 function renderRuns(runsData) {
   const listTarget = $("runs-timeline-list");
   const countBadge = $("runs-active-count");
@@ -1586,8 +1994,12 @@ function renderRuns(runsData) {
 
   listTarget.replaceChildren();
   if (["unsupported", "unavailable", "unselected"].includes(readState.kind)) {
-    const message = readState.kind === "unsupported" ? "현재 브로커가 실행 기록 API를 지원하지 않습니다." : readState.kind === "unselected" ? "워크스페이스를 선택하거나 경로를 입력하면 IDE 실행 기록을 볼 수 있습니다." : "실행 기록을 불러오지 못했습니다.";
-    listTarget.append(node("div", `${message} ${readState.message}`.trim(), "empty-card api-read-state"));
+    const message = readState.kind === "unsupported"
+      ? "현재 브로커가 실행 기록 API를 지원하지 않습니다."
+      : readState.kind === "unselected"
+        ? "워크스페이스가 지정되면 실행 기록이 표시됩니다."
+        : `실행 기록을 불러오지 못했습니다. ${readState.message}`.trim();
+    listTarget.append(node("div", message, "empty-card api-read-state"));
     return;
   }
   if (readState.kind === "partial") {
@@ -1651,7 +2063,7 @@ function renderLocalLlmMetrics(metricsData) {
   if (summary) {
     summary.textContent = readState.kind === "empty" || readState.kind === "available" || readState.kind === "partial"
       ? `총 ${metrics.length}건 기록${readState.kind === "partial" ? " · 일부 오류" : ""}`
-      : readState.kind === "unsupported" ? "지원되지 않음" : "조회 실패";
+      : readState.kind === "unsupported" ? "지원되지 않음" : readState.kind === "unselected" ? "워크스페이스 미선택" : "조회 실패";
   }
 
   tbody.replaceChildren();
@@ -1660,7 +2072,11 @@ function renderLocalLlmMetrics(metricsData) {
     const td = document.createElement("td");
     td.colSpan = 8;
     td.className = "api-read-state";
-    td.textContent = `${readState.kind === "unsupported" ? "현재 브로커가 로컬 LLM 지표 API를 지원하지 않습니다." : readState.kind === "unselected" ? "워크스페이스를 선택하거나 경로를 입력하면 IDE 로컬 LLM 지표를 볼 수 있습니다." : "로컬 LLM 지표를 불러오지 못했습니다."} ${readState.message}`.trim();
+    td.textContent = readState.kind === "unsupported"
+      ? "현재 브로커가 로컬 LLM 지표 API를 지원하지 않습니다."
+      : readState.kind === "unselected"
+        ? "워크스페이스가 지정되면 로컬 LLM 지표가 표시됩니다."
+        : `로컬 LLM 지표를 불러오지 못했습니다. ${readState.message}`.trim();
     tr.append(td);
     tbody.append(tr);
     return;
@@ -1764,15 +2180,26 @@ function renderHubEcosystem() {
 }
 
 function renderHubTodos() {
-  const hosts = [$("hub-todo-items-host"), $("hub-tasks-todo-items-host")].filter(Boolean);
+  const hosts = [$("hub-tasks-todo-items-host")].filter(Boolean);
   if (!hosts.length) return;
   const filteredTodos = state.hubTodos.filter((t) => {
-    const isCompleted = t.status === "completed";
+    const isCompleted = t.status === "completed" || t.status === "done";
     return state.taskFilter === "completed" ? isCompleted : !isCompleted;
   });
-  const html = renderHubTodoListHtml(filteredTodos);
+  const followups = filteredTodos.filter((todo) => Array.isArray(todo.clarificationAnswers));
+  const legacyTodos = filteredTodos.filter((todo) => !Array.isArray(todo.clarificationAnswers));
+  const followupPriority = { needs_clarification: 0, analysis_pending: 1, ready: 2 };
+  followups.sort((a, b) => (followupPriority[a.status] ?? 3) - (followupPriority[b.status] ?? 3));
+  const html = !filteredTodos.length
+    ? renderHubTodoListHtml([])
+    : `${followups.length ? renderHubTodoListHtml(followups) : ""}${legacyTodos.length
+      ? `<details class="hub-legacy-todos"><summary>기존 항목 <span>${legacyTodos.length}</span></summary>${renderHubTodoListHtml(legacyTodos)}</details>`
+      : ""}`;
   for (const host of hosts) {
+    const legacyWasOpen = host.querySelector(".hub-legacy-todos")?.open || false;
     safeInjectHtml(host, html);
+    const legacyDisclosure = host.querySelector(".hub-legacy-todos");
+    if (legacyDisclosure) legacyDisclosure.open = legacyWasOpen;
   }
 }
 
@@ -1841,45 +2268,61 @@ function openClarificationModal(todoId) {
   state.activeClarificationTodoId = todoId;
   const modal = $("clarification-modal");
   if (!modal) return;
-  const todo = state.hubTodos.find((t) => t.id === todoId) || { id: todoId, title: "모호한 요청", clarificationQuestions: [] };
+  const todo = state.hubTodos.find((t) => t.id === todoId);
 
   if ($("clarification-todo-title")) {
-    $("clarification-todo-title").textContent = `[${todo.title || todo.id}]`;
+    $("clarification-todo-title").textContent = todo ? `[${todo.title || todo.id}]` : "";
   }
 
   const container = $("clarification-questions-container");
   if (container) {
     container.replaceChildren();
-    const questions = Array.isArray(todo.clarificationQuestions) && todo.clarificationQuestions.length
-      ? todo.clarificationQuestions
-      : [{ id: "q1", question: "검증 대상 모델은 무엇입니까?", options: ["Gemini", "Codex", "Claude"] }];
+    const answersById = new Map((todo?.clarificationAnswers || []).map((answer) => [answer.id, answer]));
+    const questions = Array.isArray(todo?.clarificationQuestions) ? todo.clarificationQuestions : [];
 
+    if (!questions.length) {
+      container.append(node("p", "추가 질문이 없습니다.", "muted"));
+    }
     for (const q of questions) {
+      const savedAnswer = q.answer?.trim() || answersById.get(q.id)?.answer?.trim() || "";
       const qBlock = node("div", undefined, "clarify-q-block");
       qBlock.append(node("span", q.question, "clarify-q-title"));
-      const input = node("input", undefined, "clarify-answer-input");
-      input.type = "text";
-      input.placeholder = "직접 답변을 입력하거나 아래 옵션을 선택하세요";
-      input.dataset.questionId = q.id;
-
       if (Array.isArray(q.options) && q.options.length) {
         const chips = node("div", undefined, "clarify-options-grid");
         for (const opt of q.options) {
-          const chip = button(opt, "clarify-opt-chip apple-tactile");
-          chip.type = "button";
-          chip.onclick = () => {
-            input.value = opt;
-            chips.querySelectorAll(".clarify-opt-chip").forEach((c) => c.classList.remove("active"));
-            chip.classList.add("active");
-          };
+          const chip = savedAnswer
+            ? node("span", opt, "clarify-opt-chip")
+            : button(opt, "clarify-opt-chip apple-tactile");
+          if (!savedAnswer) {
+            chip.type = "button";
+            chip.onclick = () => {
+              const input = qBlock.querySelector("input.clarify-answer-input");
+              if (!input) return;
+              input.value = opt;
+              chips.querySelectorAll(".clarify-opt-chip").forEach((item) => item.classList.remove("active"));
+              chip.classList.add("active");
+            };
+          }
           chips.append(chip);
         }
         qBlock.append(chips);
       }
-      qBlock.append(input);
+      if (savedAnswer) {
+        qBlock.append(node("p", `답변: ${savedAnswer}`, "clarify-saved-answer"));
+      } else {
+        const input = node("input", undefined, "clarify-answer-input");
+        input.type = "text";
+        input.placeholder = "답변 입력";
+        input.dataset.questionId = q.id;
+        qBlock.append(input);
+      }
       container.append(qBlock);
     }
   }
+  if ($("btn-submit-clarification")) $("btn-submit-clarification").disabled = !todo || !(todo.clarificationQuestions || []).some((question) => {
+    const answer = (todo.clarificationAnswers || []).find((item) => item.id === question.id && item.answer?.trim());
+    return !question.answer?.trim() && !answer;
+  });
 
   modal.classList.remove("hidden");
 }
@@ -1910,6 +2353,13 @@ async function refreshHub({ force = false } = {}) {
   renderHubSettings();
 }
 
+function recordRecentEvent(text) {
+  if (!text) return;
+  const stamp = new Date().toLocaleTimeString();
+  const entry = `[${stamp}] ${text}`;
+  state.recentEvents = [entry, ...state.recentEvents.filter((item) => item !== entry)].slice(0, 15);
+}
+
 async function refreshLogs() {
   try {
     const res = await api("/v1/logs?lines=160");
@@ -1920,18 +2370,148 @@ async function refreshLogs() {
   }
 }
 
+function renderAutoStartTarget(res) {
+  const targetEl = $("setting-autostart-target");
+  if (!targetEl) return;
+  if (!res || !res.enabled) {
+    targetEl.textContent = "";
+    targetEl.hidden = true;
+    return;
+  }
+  const kindLabel = res.targetKind === "tauri"
+    ? "Tauri 관제 센터 앱"
+    : res.targetKind === "broker"
+      ? "백그라운드 브로커 (Node)"
+      : (res.targetKind || "시스템 시작 프로그램");
+  targetEl.textContent = res.targetPath
+    ? `등록 대상: ${kindLabel} (${res.targetPath})`
+    : `등록 대상: ${kindLabel}`;
+  targetEl.hidden = false;
+}
+
 async function refreshAutoStart() {
   try {
     const res = await api("/v1/system/autostart");
     state.autoStartEnabled = Boolean(res.enabled);
     const toggle = $("setting-autostart-toggle");
     if (toggle) toggle.checked = state.autoStartEnabled;
+    renderAutoStartTarget(res);
   } catch {
     // ignore
   }
 }
 
+const TOKEN_STATUS_CACHE_KEY = "ip_cached_token_status";
+const TOKEN_STATUS_CACHE_MAX_AGE_MS = 30 * 60 * 1000;
+
+function hasUsableTokenStatusSnapshot(ts) {
+  if (!ts || typeof ts !== "object") return false;
+  const keys = [
+    "antigravityPercentage",
+    "antigravityWeeklyPercentage",
+    "argonPercentage",
+    "argonWeeklyPercentage",
+    "opusPercentage",
+    "opusWeeklyPercentage",
+    "codexPercentage",
+    "codexWeeklyPercentage",
+  ];
+  if (keys.some((k) => typeof ts[k] === "number" && Number.isFinite(ts[k]))) return true;
+  if (ts.accounts && typeof ts.accounts === "object" && !Array.isArray(ts.accounts)) {
+    return Object.values(ts.accounts).some((acc) => acc && typeof acc === "object" && keys.some((k) => typeof acc[k] === "number" && Number.isFinite(acc[k])));
+  }
+  return false;
+}
+
+function loadCachedTokenStatusSnapshot() {
+  try {
+    const raw = localStorage.getItem(TOKEN_STATUS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const savedAt = Number(parsed.savedAt);
+    if (!Number.isFinite(savedAt) || Date.now() - savedAt > TOKEN_STATUS_CACHE_MAX_AGE_MS) return null;
+    if (!hasUsableTokenStatusSnapshot(parsed.tokenStatus)) return null;
+    const measuredAt = Date.parse(parsed.tokenStatus.lastSync || "");
+    return {
+      tokenStatus: parsed.tokenStatus,
+      lastSyncAt: Number.isFinite(measuredAt) && measuredAt > 0 ? new Date(measuredAt) : new Date(savedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedTokenStatusSnapshot(ts) {
+  if (!hasUsableTokenStatusSnapshot(ts)) return;
+  try {
+    localStorage.setItem(TOKEN_STATUS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), tokenStatus: ts }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+let refreshSeq = 0;
+let refreshInFlight = false;
+let refreshQueuedForce = null;
+
 async function refresh({ force = false } = {}) {
+  // Overlapping polls (5s timer vs slow broker) used to let an older response
+  // overwrite a newer one. Run one at a time; remember a pending request.
+  if (refreshInFlight) {
+    refreshQueuedForce = Boolean(refreshQueuedForce) || force;
+    return;
+  }
+  refreshInFlight = true;
+  const mySeq = ++refreshSeq;
+  if (force && hasUsableTokenStatusSnapshot(state.tokenStatus)) {
+    state.tokenStatusRefreshing = true;
+    const lastUpdatedEl = $("token-last-updated");
+    if (lastUpdatedEl && state.brokerOnline) {
+      const t = state.lastSyncAt ? state.lastSyncAt.toLocaleTimeString() : "—";
+      lastUpdatedEl.textContent = `마지막 동기화: ${t} · 갱신 중…`;
+    }
+  }
+  try {
+    await refreshOnce({ force, seq: mySeq });
+  } finally {
+    refreshInFlight = false;
+    if (refreshQueuedForce !== null && mySeq === refreshSeq) {
+      const queuedForce = refreshQueuedForce;
+      refreshQueuedForce = null;
+      void refresh({ force: queuedForce });
+    }
+  }
+}
+
+function applyTokenStatusResult(tokenRes) {
+  if (tokenRes && tokenRes.tokenStatus) {
+    state.previousTokenStatus = state.tokenStatus;
+    state.tokenStatus = tokenRes.tokenStatus;
+    state.tokenStatusError = "";
+    state.tokenStatusRefreshing = Boolean(tokenRes.refreshing || tokenRes.tokenStatus.refreshing);
+    const measuredAt = Date.parse(tokenRes.tokenStatus.lastSync || "");
+    state.lastSyncAt = Number.isFinite(measuredAt) && measuredAt > 0 ? new Date(measuredAt) : null;
+    saveCachedTokenStatusSnapshot(tokenRes.tokenStatus);
+    return true;
+  }
+  const err = tokenRes?.error;
+  const isHttpError = typeof err?.status === "number" && err.status >= 400;
+  const isTimeoutError = !isHttpError && (err?.name === "AbortError" || /abort|timeout/i.test(err?.message || ""));
+  if (isTimeoutError && hasUsableTokenStatusSnapshot(state.tokenStatus)) {
+    state.tokenStatusRefreshing = true;
+    state.tokenStatusError = "";
+    return false;
+  }
+  state.previousTokenStatus = state.tokenStatus;
+  state.tokenStatus = null;
+  state.tokenStatusRefreshing = false;
+  state.tokenStatusError = err?.message || "쿼터 측정 소스가 응답하지 않았습니다.";
+  state.lastSyncAt = null;
+  return false;
+}
+
+async function refreshOnce({ force = false, seq = refreshSeq } = {}) {
   try {
     state.brokerHealth = await api("/health");
     setConnection("online", `브로커 정상 (${BROKER_PORT})`);
@@ -1940,22 +2520,44 @@ async function refresh({ force = false } = {}) {
     const tokenPath = force ? "/v1/tokens/status?force=1" : "/v1/tokens/status";
     const runsUrl = workspaceReadUrl("/v1/runs");
     const metricsUrl = workspaceReadUrl("/v1/metrics/local-llm");
+    const aiOpsUrl = workspaceReadUrl("/v1/ai-ops/sessions");
+    const aiOpsRecentPromise = api("/v1/ai-ops/sessions").catch((error) => ({ ok: false, sessions: [], errors: [error.message || String(error)] }));
     const unselected = () => ({ error: Object.assign(new Error("워크스페이스를 선택하거나 경로를 입력하세요."), { kind: "unselected" }) });
-    const [capRes, taskRes, appRes, tokenRes, runsRes, metricsRes, workspacesRes, settingsRes, hubRes] = await Promise.all([
+    let tokenApplied = false;
+    const tokenPromise = api(tokenPath, { timeout: 25000 })
+      .then((response) => ({ ...response, error: undefined }))
+      .catch((error) => ({ tokenStatus: null, error }))
+      .then((res) => {
+        if (seq === refreshSeq && !tokenApplied) {
+          tokenApplied = true;
+          applyTokenStatusResult(res);
+          renderTokens();
+        }
+        return res;
+      });
+    const [capRes, taskRes, appRes, tokenRes, runsRes, metricsRes, workspacesRes, settingsRes, hubRes, aiOpsRes, aiOpsRecentRes] = await Promise.all([
       api("/v1/capabilities").catch(() => ({ capabilities: [] })),
       api("/v1/tasks").catch(() => ({ tasks: [] })),
       api("/v1/approvals").catch(() => ({ approvals: [] })),
-      api(tokenPath).then((response) => ({ ...response, error: undefined })).catch((error) => ({ tokenStatus: null, error })),
+      tokenPromise,
       runsUrl ? api(runsUrl).then((response) => ({ response })).catch((error) => ({ error })) : Promise.resolve(unselected()),
       metricsUrl ? api(metricsUrl).then((response) => ({ response })).catch((error) => ({ error })) : Promise.resolve(unselected()),
       api("/v1/workspaces").catch(() => ({ workspaces: [] })),
       api("/v1/settings/quota").catch((error) => ({ ok: false, error })),
       api(force ? "/v1/hub/overview?refresh=1" : "/v1/hub/overview").catch((error) => ({ ok: false, error })),
+      aiOpsUrl
+        ? api(aiOpsUrl).catch((error) => ({ ok: false, sessions: [], errors: [error.message || String(error)] }))
+        : aiOpsRecentPromise,
+      aiOpsRecentPromise,
     ]);
 
     if (Array.isArray(capRes.capabilities)) state.capabilities = capRes.capabilities;
     if (Array.isArray(taskRes.tasks)) state.tasks = taskRes.tasks;
     if (Array.isArray(appRes.approvals)) state.approvals = appRes.approvals;
+    state.aiOpsSessions = aiOpsRes?.ok && Array.isArray(aiOpsRes.sessions) ? aiOpsRes.sessions : [];
+    state.aiOpsError = aiOpsRes?.ok === false ? (aiOpsRes.errors?.[0] || aiOpsRes.error?.message || "AI Ops status unavailable.") : "";
+    state.aiOpsRecentSessions = aiOpsRecentRes?.ok && Array.isArray(aiOpsRecentRes.sessions) ? aiOpsRecentRes.sessions : [];
+    state.aiOpsRecentError = aiOpsRecentRes?.ok === false ? (aiOpsRecentRes.errors?.[0] || aiOpsRecentRes.error?.message || "AI Ops recent reviews unavailable.") : "";
     state.workspaces = Array.isArray(workspacesRes.workspaces) ? workspacesRes.workspaces : [];
     renderWorkspaceChoices();
     if (settingsRes?.ok) applyQuotaSettingsEnvelope(settingsRes);
@@ -1971,12 +2573,11 @@ async function refresh({ force = false } = {}) {
       state.hubError = hubRes.error.message || String(hubRes.error);
     }
 
+    if (!tokenApplied) {
+      tokenApplied = true;
+      applyTokenStatusResult(tokenRes);
+    }
     if (tokenRes && tokenRes.tokenStatus) {
-      state.previousTokenStatus = state.tokenStatus;
-      state.tokenStatus = tokenRes.tokenStatus;
-      state.tokenStatusError = "";
-      const measuredAt = Date.parse(tokenRes.tokenStatus.lastSync || "");
-      state.lastSyncAt = Number.isFinite(measuredAt) && measuredAt > 0 ? new Date(measuredAt) : null;
       if (state.brokerHealth?.capabilities?.includes("quota.notifications.claim")) {
         try {
           const claim = await api("/v1/notifications/quota-refill", { method: "POST", body: JSON.stringify({}) });
@@ -2016,6 +2617,7 @@ async function refresh({ force = false } = {}) {
               const windowLabel = item.window === "weekly" ? "주간 (168h)" : item.window === "5h" ? "5시간" : "";
               const windowNotificationLabel = windowLabel ? `${windowLabel} ` : "";
               const windowPrefix = windowLabel && !/^\[(?:5-hour|Weekly \(168h\))\]/.test(msg) ? `${windowLabel} ` : "";
+              recordRecentEvent(msg);
               if (item.status === "verified" || item.timerConfirmed === true) {
                 showToast(`✅ [${windowPrefix}Pre-warm 확인] ${msg}`, false);
                 sendDesktopNotification(`✅ [Integrated Power] ${windowNotificationLabel}프리웜 타이머 시작 확인`, msg);
@@ -2039,7 +2641,7 @@ async function refresh({ force = false } = {}) {
                 showToast(`⚡ [${windowPrefix}Pre-warm] ${msg}`, false);
               }
             }
-            if (state.activeTab === "logs") void refreshLogs();
+            if (logsSectionActive()) void refreshLogs();
           }
         } catch (error) {
           if (!state.prewarmNotificationClaimWarningShown) {
@@ -2048,11 +2650,6 @@ async function refresh({ force = false } = {}) {
           }
         }
       }
-    } else {
-      state.previousTokenStatus = state.tokenStatus;
-      state.tokenStatus = null;
-      state.tokenStatusError = tokenRes?.error?.message || "쿼터 측정 소스가 응답하지 않았습니다.";
-      state.lastSyncAt = null;
     }
 
     renderTokens();
@@ -2060,16 +2657,18 @@ async function refresh({ force = false } = {}) {
     renderHomeStats();
     renderAgents();
     renderTasks();
+    renderAiOpsSessions();
     renderRuns(runsRes);
     renderLocalLlmMetrics(metricsRes);
     renderHubEcosystem();
     renderHubTodos();
     renderHubPlaybooks();
     renderHubSettings();
-    if (state.activeTab === "logs") void refreshLogs();
+    if (logsSectionActive()) void refreshLogs();
   } catch (error) {
     state.previousTokenStatus = state.tokenStatus;
     state.tokenStatus = null;
+    state.tokenStatusRefreshing = false;
     state.tokenStatusError = error.message || "브로커에서 쿼터 측정을 읽지 못했습니다.";
     state.lastSyncAt = null;
     setConnection("offline", `브로커 오프라인 (${BROKER_PORT})`);
@@ -2080,6 +2679,7 @@ async function refresh({ force = false } = {}) {
     renderHomeStats();
     renderAgents();
     renderTasks();
+    renderAiOpsSessions();
     renderHubEcosystem();
     renderHubTodos();
     renderHubPlaybooks();
@@ -2318,9 +2918,42 @@ export function setupDragAndDropReorder({
 }
 
 function bindEvents() {
+  const aiOpsStatus = $("ai-ops-manager-status");
+  const aiOpsEndpoint = $("ai-ops-endpoint");
+  const aiOpsDesktopOnly = isTauri();
+  if (aiOpsStatus) aiOpsStatus.hidden = !aiOpsDesktopOnly;
+  if (aiOpsEndpoint) aiOpsEndpoint.disabled = !aiOpsDesktopOnly;
+  document.querySelectorAll("[data-ai-ops-action]").forEach((button) => {
+    button.disabled = !aiOpsDesktopOnly;
+  });
+  const aiOpsPlatformGuidance = $("ai-ops-manager-platform-guidance");
+  if (aiOpsPlatformGuidance) aiOpsPlatformGuidance.hidden = aiOpsDesktopOnly;
+  document.querySelectorAll("[data-ai-ops-action]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const action = button.dataset.aiOpsAction;
+      if (!isTauri()) {
+        if (aiOpsStatus) aiOpsStatus.textContent = "AI Ops task management requires the desktop app.";
+        return;
+      }
+      if (action === "remove" && !window.confirm("Remove the AI Ops scheduled task and unchanged files? Session/review state is preserved.")) return;
+      if (aiOpsStatus) aiOpsStatus.textContent = `${action}…`;
+      try {
+        const raw = await invoke("manage_ai_ops", { action, endpoint: action === "configure" ? (aiOpsEndpoint?.value || "") : null });
+        const result = JSON.parse(raw);
+        if (aiOpsStatus) aiOpsStatus.textContent = `${result.taskState || "status"}: ${result.message || "Completed."}`;
+      } catch (error) {
+        if (aiOpsStatus) aiOpsStatus.textContent = String(error?.message || error).slice(0, 500);
+      }
+    });
+  });
   // Navigation dock buttons
   document.querySelectorAll(".nav-link").forEach((link) => {
     link.onclick = () => switchTab(link.dataset.section);
+  });
+  window.addEventListener("hashchange", () => switchTab(location.hash || initialTabTarget()));
+  const settingsLogs = $("settings-logs");
+  settingsLogs?.addEventListener("toggle", () => {
+    if (state.activeTab === "settings" && settingsLogs.open) void refreshLogs();
   });
   $("workspace-context-select")?.addEventListener("change", () => {
     if ($("workspace-context-path")) $("workspace-context-path").value = "";
@@ -2338,36 +2971,20 @@ function bindEvents() {
   });
 
   // Squircle Launchers
-  document.querySelectorAll("[data-launcher]").forEach((btn) => {
-    btn.onclick = () => {
-      const target = btn.dataset.launcher;
-      if (target === "agents") switchTab("agents");
-      else if (target === "obsidian") switchTab("tasks");
-      else if (target === "hub") openIntegrationModal();
-      else if (target === "playbooks") switchTab("tasks");
-      else if (target === "runs") switchTab("tasks");
-      else if (target === "settings") switchTab("settings");
-    };
-  });
   if ($("launcher-hub-folder")) {
     $("launcher-hub-folder").onclick = () => openIntegrationModal();
   }
 
-  // Setup Drag-and-Drop Reorder (Home squircle launchers + Token view provider cards)
-  setupDragAndDropReorder({
-    containerSelector: ".squircle-grid",
-    itemSelector: ".launcher-card",
-    storageKey: "ip_order_squircles",
-    getId: (el) => el.dataset.launcher,
-  });
-
-  providerDndController = setupDragAndDropReorder({
-    containerSelector: ".token-providers-grid",
-    itemSelector: ".provider-card",
-    storageKey: "ip_order_providers",
-    getId: (el) => el.dataset.provider || el.id,
-    anchorSelector: "#external-providers-host",
-  });
+  // Setup free-grid direct pointer drag & resize on token cards.
+  providerDndController = null;
+  if ($("token-layout-reset-btn")) {
+    $("token-layout-reset-btn").onclick = () => {
+      state.tokenGridLayout = {};
+      saveTokenGridLayout({});
+      applyTokenGridLayout();
+      showToast("토큰 카드 배치가 기본값으로 초기화되었습니다.");
+    };
+  }
   if ($("btn-close-integration-modal")) $("btn-close-integration-modal").onclick = closeIntegrationModal;
   if ($("btn-dismiss-integration-modal")) $("btn-dismiss-integration-modal").onclick = closeIntegrationModal;
 
@@ -2399,42 +3016,40 @@ function bindEvents() {
       }
     };
   }
-  if ($("btn-open-token-detail")) $("btn-open-token-detail").onclick = () => switchTab("tokens");
-  if ($("btn-quick-tokens-jump")) $("btn-quick-tokens-jump").onclick = () => switchTab("tokens");
-
-  // Ingest forms
-  if ($("omni-command-form")) {
-    $("omni-command-form").onsubmit = async (e) => {
-      e.preventDefault();
-      const input = $("command-input");
-      const val = input?.value?.trim();
-      if (!val) return;
-      try {
-        await api("/v1/hub/ingest", {
-          method: "POST",
-          body: JSON.stringify({ title: val, text: val, rawText: val, originChannel: "omni-command" }),
-        });
-        input.value = "";
-        showToast("새 할 일이 등록되었습니다.");
-        await refreshHub({ force: true });
-      } catch (err) {
-        showToast(`등록 실패: ${err.message}`, true);
-      }
-    };
-  }
+  // Ingest form
   if ($("task-ingest-form")) {
     $("task-ingest-form").onsubmit = async (e) => {
       e.preventDefault();
       const input = $("task-input");
       const val = input?.value?.trim();
       if (!val) return;
+      const schedulePolicy = $("task-schedule-policy")?.value || "manual";
+      const preferredProvider = $("task-schedule-provider")?.value || "auto";
+      const autoExecuteApproved = Boolean($("task-schedule-auto-approve")?.checked);
+      const skipAnalysis = Boolean($("task-schedule-skip-analysis")?.checked);
+      const allowManualCredit = preferredProvider === "google.antigravity.ide" && autoExecuteApproved;
       try {
         await api("/v1/hub/ingest", {
           method: "POST",
-          body: JSON.stringify({ title: val, text: val, rawText: val, originChannel: "tasks-ingest" }),
+          body: JSON.stringify({
+            title: val,
+            text: val,
+            rawText: val,
+            originChannel: "tasks-ingest",
+            schedulePolicy,
+            preferredProvider,
+            autoExecuteApproved,
+            allowManualCredit,
+            skipAnalysis,
+            ...(state.workspacePath ? { workspacePath: state.workspacePath } : {}),
+          }),
         });
         input.value = "";
-        showToast("새 작업이 허브에 등록되었습니다.");
+        if (schedulePolicy !== "manual" && preferredProvider !== "local.openai-compatible" && !autoExecuteApproved) {
+          showToast("할 일이 등록되었습니다. 외부 모델 자동 실행을 위해 '외부 실행 허용'을 체크하세요.");
+        } else {
+          showToast("새 작업이 허브에 등록되었습니다.");
+        }
         await refreshHub({ force: true });
       } catch (err) {
         showToast(`등록 실패: ${err.message}`, true);
@@ -2451,6 +3066,7 @@ function bindEvents() {
       filterActiveBtn.classList.add("active");
       filterCompletedBtn.classList.remove("active");
       renderTasks();
+      renderAiOpsSessions();
       renderHubTodos();
     };
     filterCompletedBtn.onclick = () => {
@@ -2458,50 +3074,13 @@ function bindEvents() {
       filterCompletedBtn.classList.add("active");
       filterActiveBtn.classList.remove("active");
       renderTasks();
+      renderAiOpsSessions();
       renderHubTodos();
     };
   }
 
   // Quick nav buttons on home tab
   document.addEventListener("click", async (e) => {
-    const quickBtn = e.target.closest(".quick-nav-btn");
-    if (quickBtn && quickBtn.dataset.target) switchTab(quickBtn.dataset.target);
-
-    const claudeBtn = e.target.closest(".register-claude");
-    if (claudeBtn) {
-      try {
-        await api("/v1/integrations/claude/register", { method: "POST", body: JSON.stringify({ confirm: true }) });
-        showToast("⚡ Claude Desktop에 Integrated Power MCP가 등록되었습니다.");
-      } catch (err) {
-        showToast(`Claude 등록 실패: ${err.message}`, true);
-      }
-    }
-
-    const chatgptBtn = e.target.closest(".copy-chatgpt-mcp");
-    if (chatgptBtn) {
-      await copyToClipboard(`${API}/mcp`, "📋 ChatGPT 맞춤형 MCP SSE URL이 복사되었습니다.");
-    }
-
-    const claudeCopyBtn = e.target.closest(".copy-claude-mcp");
-    if (claudeCopyBtn) {
-      try {
-        const spec = await api("/v1/integrations/claude/spec");
-        await copyToClipboard(spec.snippet || JSON.stringify(spec.spec, null, 2), "📋 Claude 설정 JSON이 복사되었습니다.");
-      } catch (err) {
-        showToast("설정 복사 실패: " + err.message, true);
-      }
-    }
-
-    const genericMcpBtn = e.target.closest(".copy-generic-mcp");
-    if (genericMcpBtn) {
-      try {
-        const spec = await api("/v1/integrations/mcp/spec");
-        await copyToClipboard(spec.snippet || JSON.stringify(spec.spec, null, 2), "📋 MCP 설정 JSON이 복사되었습니다.");
-      } catch (err) {
-        showToast("설정 복사 실패: " + err.message, true);
-      }
-    }
-
     // Hub Clarify button -> opens clarification modal
     const clarifyBtn = e.target.closest(".hub-btn-clarify");
     if (clarifyBtn) {
@@ -2517,17 +3096,52 @@ function bindEvents() {
     if (dispatchBtn) {
       const todoId = dispatchBtn.dataset.hubDispatchId;
       try {
-        showToast("작업을 브로커에 자율 배당하는 중…");
+        showToast("작업을 브로커에 배당해 실행을 시작합니다…");
         await api(`/v1/hub/todos/${encodeURIComponent(todoId)}/dispatch`, {
+          method: "POST",
+          body: JSON.stringify({ executeNow: true, asyncExecution: true, approveExternalExecution: true }),
+        });
+        await refreshHub({ force: true });
+        await refresh();
+        showToast("🚀 작업 실행이 브로커에서 시작되었습니다.");
+      } catch (err) {
+        showToast(`배당 실패: ${err.message}`, true);
+      }
+      return;
+    }
+
+    // Hub Mark Ready button (explicit override when local LLM triage is pending/offline)
+    const readyBtn = e.target.closest(".hub-btn-mark-ready");
+    if (readyBtn) {
+      const todoId = readyBtn.dataset.hubReadyId;
+      try {
+        await api(`/v1/hub/todos/${encodeURIComponent(todoId)}/ready`, {
           method: "POST",
           body: JSON.stringify({}),
         });
         await refreshHub({ force: true });
-        await refresh();
-        showToast("🚀 작업이 브로커에 배당되었습니다.");
+        showToast("작업을 '배당 준비' 상태로 전환했습니다.");
       } catch (err) {
-        showToast(`배당 실패: ${err.message}`, true);
+        showToast(`준비 전환 실패: ${err.message}`, true);
       }
+      return;
+    }
+
+    // Hub Cancel Schedule button
+    const cancelScheduleBtn = e.target.closest(".hub-btn-cancel-schedule");
+    if (cancelScheduleBtn) {
+      const todoId = cancelScheduleBtn.dataset.hubCancelScheduleId;
+      try {
+        await api(`/v1/hub/todos/${encodeURIComponent(todoId)}/schedule`, {
+          method: "POST",
+          body: JSON.stringify({ schedulePolicy: "manual" }),
+        });
+        await refreshHub({ force: true });
+        showToast("자동 실행 예약을 취소했습니다.");
+      } catch (err) {
+        showToast(`예약 취소 실패: ${err.message}`, true);
+      }
+      return;
     }
 
     // Hub Approve button
@@ -2535,15 +3149,24 @@ function bindEvents() {
     if (approveBtn) {
       const todoId = approveBtn.dataset.hubApproveId;
       try {
-        await api(`/v1/hub/todos/${encodeURIComponent(todoId)}/dispatch`, {
+        const res = await api(`/v1/hub/todos/${encodeURIComponent(todoId)}/dispatch`, {
           method: "POST",
           body: JSON.stringify({ action: "approve" }),
         });
         await refreshHub({ force: true });
-        showToast("승인이 완료되었습니다.");
+        showToast(res?.todo?.status === "done" ? "승인이 완료되어 작업이 완료 처리되었습니다." : "승인이 완료되었습니다.");
       } catch (err) {
         showToast(`승인 처리 실패: ${err.message}`, true);
       }
+      return;
+    }
+
+    // Hub Playbook Add Rule button
+    const addRuleBtn = e.target.closest(".hub-btn-add-rule");
+    if (addRuleBtn) {
+      const category = addRuleBtn.dataset.hubPlaybookCategory || "";
+      if (category) openPlaybookRuleModal(category);
+      return;
     }
 
     // Pipeline quick action buttons
@@ -2566,14 +3189,6 @@ function bindEvents() {
   });
 
   // Hub Todo & Settings Action Buttons
-  if ($("hub-todo-refresh-btn")) {
-    $("hub-todo-refresh-btn").onclick = async () => {
-      showToast("통합 할 일 목록을 갱신하는 중…");
-      await refreshHub({ force: true });
-      showToast("통합 할 일 목록이 갱신되었습니다.");
-    };
-  }
-
   const handleTodoSync = async () => {
     showToast("마크다운 할 일 파일을 동기화하는 중…");
     try {
@@ -2584,25 +3199,7 @@ function bindEvents() {
       showToast(`동기화 실패: ${err.message}`, true);
     }
   };
-  if ($("hub-todo-sync-btn")) $("hub-todo-sync-btn").onclick = handleTodoSync;
   if ($("hub-tasks-todo-sync-btn")) $("hub-tasks-todo-sync-btn").onclick = handleTodoSync;
-
-  const handleNewTodo = async () => {
-    const title = window.prompt("새 할 일 제목 또는 마크다운 항목 (- [ ] ...):");
-    if (!title || !title.trim()) return;
-    try {
-      await api("/v1/hub/ingest", {
-        method: "POST",
-        body: JSON.stringify({ title: title.trim(), text: title.trim(), rawText: title.trim(), originChannel: "dashboard" }),
-      });
-      await refreshHub({ force: true });
-      showToast("새 할 일이 등록되었습니다.");
-    } catch (err) {
-      showToast(`할 일 추가 실패: ${err.message}`, true);
-    }
-  };
-  if ($("hub-todo-new-btn")) $("hub-todo-new-btn").onclick = handleNewTodo;
-  if ($("hub-tasks-todo-new-btn")) $("hub-tasks-todo-new-btn").onclick = handleNewTodo;
 
   if ($("btn-detect-vaults")) {
     $("btn-detect-vaults").onclick = async () => {
@@ -2680,7 +3277,9 @@ function bindEvents() {
     };
   }
 
-  if ($("connection-refresh")) $("connection-refresh").onclick = () => void refresh();
+  if ($("connection-refresh")) $("connection-refresh").onclick = () => void refresh({ force: true });
+  if ($("broker-restart-btn")) $("broker-restart-btn").onclick = () => void restartBrokerFromUi();
+  if ($("settings-broker-restart-btn")) $("settings-broker-restart-btn").onclick = () => void restartBrokerFromUi();
   if ($("token-refresh-btn")) $("token-refresh-btn").onclick = async () => {
     showToast("실시간 쿼터를 갱신 중입니다…");
     await refresh({ force: true });
@@ -2691,7 +3290,8 @@ function bindEvents() {
     const prewarmBtn = e.target.closest(".prewarm-settings-btn[data-prewarm-target]");
     if (prewarmBtn) {
       e.stopPropagation();
-      openPrewarmModal(prewarmBtn.dataset.prewarmTarget);
+      const cardEmail = prewarmBtn.closest(".provider-card")?.dataset.accountEmail || "";
+      openPrewarmModal(prewarmBtn.dataset.prewarmTarget, cardEmail);
       return;
     }
     const toggleBtn = e.target.closest(".provider-toggle[data-provider]");
@@ -2699,13 +3299,69 @@ function bindEvents() {
     const k = toggleBtn.dataset.provider;
     if (k) toggleProvider(k);
   });
-  if ($("provider-visibility-reset")) $("provider-visibility-reset").onclick = () => {
-    for (const k of Object.keys(providerVisibility)) providerVisibility[k] = true;
-    persistProviderVisibility();
+  const cardEditToggle = $("token-card-edit-toggle");
+  if (cardEditToggle) cardEditToggle.onclick = () => setTokenCardEditing(!tokenCardEditing);
+  const cardEditorList = $("token-card-editor-list");
+  cardEditorList?.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-token-card-remove], [data-token-card-restore]");
+    if (!action) return;
+    const removeId = action.dataset.tokenCardRemove;
+    const restoreId = action.dataset.tokenCardRestore;
+    if (removeId && !tokenCardEditing) return;
+    if (removeId) removedTokenCards.add(removeId);
+    if (restoreId) removedTokenCards.delete(restoreId);
+    persistRemovedTokenCards();
     applyProviderVisibility();
-    showToast("모든 제공자 블록을 펼쳤습니다.");
+    const next = removeId
+      ? cardEditorList.querySelector(`[data-token-card-restore="${CSS.escape(removeId)}"]`)
+      : tokenCardEditing && cardEditorList.querySelector(`[data-token-card-remove="${CSS.escape(restoreId)}"]`);
+    (next || cardEditToggle)?.focus();
+    showToast(removeId ? "토큰 카드가 삭제되었습니다." : "토큰 카드가 다시 추가되었습니다.");
+  });
+  $("token-card-empty-settings-link")?.addEventListener("click", openTokenCardEditor);
+
+  const restoreAllHiddenItems = () => {
+    for (const k of Object.keys(providerVisibility)) providerVisibility[k] = true;
+    for (const s of VIEW_SECTIONS) sectionVisibility[s.key] = true;
+    persistProviderVisibility();
+    persistSectionVisibility();
+    applyProviderVisibility();
+    applySectionVisibility();
+    showToast("숨긴 카드와 영역을 모두 표시했습니다.");
   };
+  if ($("provider-visibility-reset")) $("provider-visibility-reset").onclick = restoreAllHiddenItems;
+  if ($("token-card-empty-restore-all")) $("token-card-empty-restore-all").onclick = restoreAllHiddenItems;
+  $("view-tokens")?.addEventListener("click", (e) => {
+    const hideBtn = e.target.closest("[data-hide-section]");
+    if (!hideBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const key = hideBtn.dataset.hideSection;
+    if (key) toggleSectionVisibility(key, false);
+  });
+  $("section-visibility-editor-list")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-section-toggle]");
+    if (!btn) return;
+    const key = btn.dataset.sectionToggle;
+    if (key) toggleSectionVisibility(key);
+  });
   applyProviderVisibility();
+  applySectionVisibility();
+
+  if ($("btn-open-token-detail")) {
+    $("btn-open-token-detail").onclick = () => {
+      switchTab("tokens");
+      const details = $("token-details");
+      if (details) {
+        details.hidden = false;
+        details.style.display = "";
+        details.open = true;
+        requestAnimationFrame(() => {
+          details.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      }
+    };
+  }
 
   $("btn-close-prewarm-modal")?.addEventListener("click", closePrewarmModal);
   $("btn-dismiss-prewarm-modal")?.addEventListener("click", closePrewarmModal);
@@ -2713,11 +3369,47 @@ function bindEvents() {
     if (e.target === $("prewarm-settings-modal")) closePrewarmModal();
   });
 
+  $("btn-close-playbook-modal")?.addEventListener("click", closePlaybookRuleModal);
+  $("btn-cancel-playbook-modal")?.addEventListener("click", closePlaybookRuleModal);
+  $("playbook-rule-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("playbook-rule-modal")) closePlaybookRuleModal();
+  });
+  $("playbook-rule-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const category = state.activePlaybookCategory;
+    const trigger = $("playbook-rule-trigger")?.value?.trim();
+    const rule = $("playbook-rule-text")?.value?.trim();
+    if (!category || !trigger || !rule) {
+      showToast("트리거 조건과 절차 규칙을 모두 입력하세요.", true);
+      return;
+    }
+    const existing = (state.hubOverview?.playbooks || state.hubPlaybooks || []).find((p) => p.category === category);
+    const base = existing
+      ? { ...existing, episodic: [...(existing.episodic || [])], semantic: [...(existing.semantic || [])], procedural: [...(existing.procedural || [])] }
+      : { category, label: category, episodic: [], semantic: [], procedural: [] };
+    base.procedural.push({
+      id: "proc-" + Date.now(),
+      trigger,
+      rule,
+      recordedAt: new Date().toISOString(),
+    });
+    try {
+      await api("/v1/hub/playbooks", {
+        method: "POST",
+        body: JSON.stringify(base),
+      });
+      await refreshHub({ force: true });
+      closePlaybookRuleModal();
+      showToast("새 절차 규칙이 플레이북에 저장되었습니다.");
+    } catch (err) {
+      showToast(`규칙 저장 실패: ${err.message}`, true);
+    }
+  });
+
   const syncNotifyToggles = (checked) => {
     const previous = state.notifyOnFullTokens;
     state.notifyOnFullTokens = checked;
     state.quotaSettings.notifyOnFull = checked;
-    if ($("token-notify-quick-toggle")) $("token-notify-quick-toggle").checked = checked;
     if ($("setting-token-notify-toggle")) $("setting-token-notify-toggle").checked = checked;
     if (checked) {
       requestNotificationPermission();
@@ -2726,16 +3418,11 @@ function bindEvents() {
       if (!saved && state.notifyOnFullTokens === checked) {
         state.notifyOnFullTokens = previous;
         state.quotaSettings.notifyOnFull = previous;
-        if ($("token-notify-quick-toggle")) $("token-notify-quick-toggle").checked = previous;
         if ($("setting-token-notify-toggle")) $("setting-token-notify-toggle").checked = previous;
       }
     });
   };
 
-  if ($("token-notify-quick-toggle")) {
-    $("token-notify-quick-toggle").checked = state.notifyOnFullTokens;
-    $("token-notify-quick-toggle").onchange = (e) => syncNotifyToggles(e.target.checked);
-  }
   if ($("setting-token-notify-toggle")) {
     $("setting-token-notify-toggle").checked = state.notifyOnFullTokens;
     $("setting-token-notify-toggle").onchange = (e) => syncNotifyToggles(e.target.checked);
@@ -2759,6 +3446,7 @@ function bindEvents() {
           body: JSON.stringify({ enabled }),
         });
         state.autoStartEnabled = Boolean(res.enabled);
+        renderAutoStartTarget(res);
         showToast(state.autoStartEnabled ? "OS 시작 시 자동 실행이 등록되었습니다." : "OS 시작 시 자동 실행이 해제되었습니다.");
       } catch (err) {
         showToast(`자동 실행 설정 실패: ${err.message}`, true);
@@ -2777,6 +3465,7 @@ function bindEvents() {
   }
 
   const taskbarToggle = $("setting-taskbar-toggle");
+  const taskbarGuidance = $("setting-taskbar-guidance");
   const isTauriShell = () => {
     try {
       return isTauri() && Boolean(getCurrentWindow());
@@ -2785,25 +3474,29 @@ function bindEvents() {
     }
   };
   if (taskbarToggle) {
-    taskbarToggle.checked = localStorage.getItem("ip_taskbar_visible") !== "false";
-    taskbarToggle.onchange = async (e) => {
-      const show = e.target.checked;
-      localStorage.setItem("ip_taskbar_visible", String(show));
-      if (!isTauriShell()) {
-        showToast(show ? "브라우저에서는 작업표시줄 제어 불가 — Tauri 앱에서 사용하세요." : "작업표시줄 표시 꺼짐 (Tauri 앱에서 적용).");
-        return;
-      }
-      try {
-        const win = getCurrentWindow();
-        await win.setSkipTaskbar(!show);
-        if (!show) await win.hide();
-        else await win.show();
-        showToast(show ? "창이 작업표시줄에 표시됩니다." : "창이 트레이로 축소되었습니다.");
-      } catch (err) {
-        showToast(`작업표시줄 설정 실패: ${err.message}`, true);
-        e.target.checked = localStorage.getItem("ip_taskbar_visible") !== "false";
-      }
-    };
+    const inTauri = isTauriShell();
+    if (!inTauri) {
+      taskbarToggle.disabled = true;
+      if (taskbarGuidance) taskbarGuidance.hidden = false;
+    } else {
+      taskbarToggle.disabled = false;
+      if (taskbarGuidance) taskbarGuidance.hidden = true;
+      taskbarToggle.checked = localStorage.getItem("ip_taskbar_visible") !== "false";
+      taskbarToggle.onchange = async (e) => {
+        const show = e.target.checked;
+        localStorage.setItem("ip_taskbar_visible", String(show));
+        try {
+          const win = getCurrentWindow();
+          await win.setSkipTaskbar(!show);
+          if (!show) await win.hide();
+          else await win.show();
+          showToast(show ? "창이 작업표시줄에 표시됩니다." : "창이 트레이로 축소되었습니다.");
+        } catch (err) {
+          showToast(`작업표시줄 설정 실패: ${err.message}`, true);
+          e.target.checked = localStorage.getItem("ip_taskbar_visible") !== "false";
+        }
+      };
+    }
   }
 
   const gaugeToggle = $("setting-gauge-ticks");
@@ -2853,32 +3546,11 @@ function bindEvents() {
   }
   const extToggle = $("external-providers-toggle");
   if (extToggle) {
-    extToggle.onclick = () => switchTab("settings");
-  }
-
-  if ($("btn-settings-claude")) {
-    $("btn-settings-claude").onclick = async () => {
-      try {
-        await api("/v1/integrations/claude/register", { method: "POST", body: JSON.stringify({ confirm: true }) });
-        showToast("⚡ Claude Desktop 설정에 Integrated Power MCP가 등록되었습니다.");
-      } catch (err) {
-        showToast("Claude 등록 실패: " + err.message, true);
-      }
-    };
-  }
-  if ($("btn-settings-claude-copy")) {
-    $("btn-settings-claude-copy").onclick = async () => {
-      try {
-        const spec = await api("/v1/integrations/claude/spec");
-        await copyToClipboard(spec.snippet || JSON.stringify(spec.spec, null, 2), "📋 Claude 설정 JSON이 복사되었습니다.");
-      } catch (err) {
-        showToast("설정 복사 실패: " + err.message, true);
-      }
-    };
-  }
-  if ($("btn-settings-chatgpt")) {
-    $("btn-settings-chatgpt").onclick = async () => {
-      await copyToClipboard(`${API}/mcp`, "📋 ChatGPT 맞춤형 MCP SSE URL이 복사되었습니다.");
+    extToggle.onclick = () => {
+      switchTab("settings");
+      const advanced = $("settings-advanced");
+      if (advanced instanceof HTMLDetailsElement) advanced.open = true;
+      requestAnimationFrame(() => $("settings-external-providers")?.scrollIntoView({ behavior: "smooth", block: "start" }));
     };
   }
 
@@ -2900,6 +3572,7 @@ function bindEvents() {
   if ($("create")) {
     $("create").onclick = async () => {
       try {
+        const allowExternal = Boolean($("manual-allow-external")?.checked);
         await api("/v1/tasks", {
           method: "POST",
           body: JSON.stringify({
@@ -2907,9 +3580,12 @@ function bindEvents() {
             goal: $("goal").value,
             workspacePath: $("workspace").value || undefined,
             originProvider: state.mainProvider,
-            privacy: "private",
+            privacy: allowExternal ? "external-approved" : "private",
+            ...(allowExternal ? { budget: { allowApiSpend: true, maxParticipants: 2 } } : {}),
           }),
         });
+        if ($("title")) $("title").value = "";
+        if ($("goal")) $("goal").value = "";
         showToast("새 작업이 성공적으로 등록되었습니다.");
         await refresh();
       } catch (error) {
@@ -2923,12 +3599,8 @@ function bindEvents() {
     if (!control) return;
 
     try {
-      if (control.classList.contains("select-main-btn") && control.dataset.provider) {
-        state.mainProvider = control.dataset.provider;
-        renderMainAgent();
-        switchTab("home");
-      } else if (control.classList.contains("copy-chatgpt-mcp")) {
-        await copyToClipboard(`${API}/mcp`, `ChatGPT 맞춤형 MCP URL ('${API}/mcp')이 복사되었습니다.`);
+      if (control.classList.contains("copy-chatgpt-mcp")) {
+        await copyToClipboard(`${API}/mcp`, "📋 ChatGPT 맞춤형 MCP SSE URL이 복사되었습니다.");
       } else if (control.classList.contains("copy-chatgpt-stdio")) {
         const spec = await api("/v1/integrations/chatgpt/spec").catch(() => null);
         const entry = spec?.spec || spec?.snippet || { command: "node", args: [`${API}/mcp`] };
@@ -2937,14 +3609,30 @@ function bindEvents() {
         const res = await api("/v1/integrations/claude/register", { method: "POST", body: JSON.stringify({ confirm: true }) });
         showToast(`Claude Desktop에 Integrated Power MCP가 등록되었습니다 (${res.changed ? "신규 등록" : "이미 최신"}). Claude를 재시작하세요.`);
         await refresh();
-      } else if (control.classList.contains("copy-claude-mcp") || control.classList.contains("copy-generic-mcp")) {
-        const res = await api("/v1/integrations/claude/spec").catch(() => null);
-        const snippet = res?.snippet || { mcpServers: { "integrated-power": { command: "node", args: [`${API}/mcp`] } } };
-        await copyToClipboard(JSON.stringify(snippet, null, 2), "MCP 설정 JSON이 클립보드에 복사되었습니다.");
+      } else if (control.classList.contains("copy-claude-mcp")) {
+        try {
+          const spec = await api("/v1/integrations/claude/spec");
+          await copyToClipboard(spec.snippet || JSON.stringify(spec.spec, null, 2), "📋 Claude 설정 JSON이 복사되었습니다.");
+        } catch (err) {
+          showToast("설정 복사 실패: " + err.message, true);
+        }
+      } else if (control.classList.contains("copy-generic-mcp")) {
+        try {
+          const spec = await api("/v1/integrations/mcp/spec");
+          await copyToClipboard(spec.snippet || JSON.stringify(spec.spec, null, 2), "📋 MCP 설정 JSON이 복사되었습니다.");
+        } catch (err) {
+          showToast("설정 복사 실패: " + err.message, true);
+        }
       } else if (control.classList.contains("delegate")) {
+        const taskObj = (state.tasks || []).find((t) => t.id === control.dataset.task);
         await api("/v1/tasks/delegate", {
           method: "POST",
-          body: JSON.stringify({ taskId: control.dataset.task, provider: state.mainProvider, prompt: $("goal")?.value || "작업 위임", expectedRevision: Number(control.dataset.revision) }),
+          body: JSON.stringify({
+            taskId: control.dataset.task,
+            provider: state.mainProvider,
+            prompt: taskObj?.goal || taskObj?.title || $("goal")?.value?.trim() || "작업 위임",
+            expectedRevision: Number(control.dataset.revision),
+          }),
         });
         showToast("작업이 성공적으로 위임되었습니다.");
         await refresh();
@@ -2992,6 +3680,87 @@ const persistProviderVisibility = () => {
   }
 };
 const providerVisibility = loadProviderVisibility();
+const REMOVED_TOKEN_CARDS_KEY = "ip_removed_provider_cards";
+const loadRemovedTokenCards = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(REMOVED_TOKEN_CARDS_KEY) || "[]");
+    return new Set(Array.isArray(saved) ? saved.filter((id) => typeof id === "string" && id.startsWith("provider-")) : []);
+  } catch {
+    return new Set();
+  }
+};
+const removedTokenCards = loadRemovedTokenCards();
+let tokenCardEditing = false;
+
+const persistRemovedTokenCards = () => {
+  try {
+    localStorage.setItem(REMOVED_TOKEN_CARDS_KEY, JSON.stringify([...removedTokenCards]));
+  } catch {
+    /* non-critical */
+  }
+};
+
+function renderTokenCardEditor(cards) {
+  const list = $("token-card-editor-list");
+  if (!list) return;
+  const entries = cards
+    .filter((card) => card.id && card.dataset.slotEmpty !== "true")
+    .map((card) => ({
+      id: card.id,
+      label: card.querySelector(".provider-pill")?.textContent?.trim() || card.dataset.externalId || card.id,
+      removed: removedTokenCards.has(card.id),
+    }));
+  const signature = JSON.stringify(entries);
+  if (list.dataset.renderSignature === signature) return;
+  list.dataset.renderSignature = signature;
+  list.replaceChildren();
+  if (!entries.length) {
+    list.append(node("p", "표시할 토큰 카드가 없습니다.", "muted"));
+    return;
+  }
+  for (const entry of entries) {
+    const row = node("div", undefined, "provider-card-editor-item");
+    row.setAttribute("role", "listitem");
+    const label = node("span", entry.label, "provider-card-editor-label");
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "button secondary compact-btn apple-tactile";
+    if (entry.removed) {
+      action.dataset.tokenCardRestore = entry.id;
+      action.textContent = "다시 추가";
+      action.setAttribute("aria-label", entry.label + " 카드 다시 추가");
+    } else {
+      action.dataset.tokenCardRemove = entry.id;
+      action.textContent = "삭제";
+      action.setAttribute("aria-label", entry.label + " 카드 삭제");
+    }
+    row.append(label, action);
+    list.append(row);
+  }
+}
+
+function setTokenCardEditing(enabled) {
+  tokenCardEditing = Boolean(enabled);
+  document.querySelectorAll("#view-tokens .token-providers-grid").forEach((grid) => {
+    grid.classList.toggle("token-cards-editing", tokenCardEditing);
+  });
+  $("token-card-editor-list")?.classList.toggle("token-cards-editing", tokenCardEditing);
+  const toggle = $("token-card-edit-toggle");
+  if (toggle) {
+    toggle.setAttribute("aria-pressed", String(tokenCardEditing));
+    toggle.textContent = tokenCardEditing ? "편집 완료" : "편집 모드 시작";
+  }
+}
+
+function openTokenCardEditor() {
+  switchTab("settings");
+  const target = $("settings-token-cards");
+  requestAnimationFrame(() => {
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
 const toggleProvider = (k) => {
   const current = providerVisibility[k] !== false;
   providerVisibility[k] = !current;
@@ -2999,20 +3768,166 @@ const toggleProvider = (k) => {
   applyProviderVisibility();
 };
 const applyProviderVisibility = () => {
-  document.querySelectorAll(".token-providers-grid .provider-card").forEach((card) => {
+  const cards = [...document.querySelectorAll("#view-tokens .token-providers-grid .provider-card")];
+  let visibleCount = 0;
+  for (const card of cards) {
+    if (card.dataset.slotEmpty === "true" || removedTokenCards.has(card.id)) {
+      card.style.display = "none";
+      continue;
+    }
     const toggleBtn = card.querySelector(".provider-toggle[data-provider]");
     const key = card.dataset.provider || toggleBtn?.dataset.provider;
-    if (!key) return;
-    const isExpanded = providerVisibility[key] !== false;
-    card.classList.toggle("is-collapsed", !isExpanded);
-    card.style.display = "";
+    if (!key) continue;
+    const isVisible = providerVisibility[key] !== false;
+    card.classList.remove("is-collapsed");
+    card.style.display = isVisible ? "" : "none";
+    if (isVisible) visibleCount += 1;
     if (toggleBtn) {
-      toggleBtn.textContent = isExpanded ? "접기" : "펼치기";
-      toggleBtn.title = "블록 접기/펼치기";
-      toggleBtn.classList.toggle("is-off", !isExpanded);
+      toggleBtn.textContent = "숨기기";
+      toggleBtn.title = "이 쿼터 카드 숨기기";
+      toggleBtn.classList.remove("is-off");
     }
-  });
+  }
+  const empty = $("token-providers-removed-empty");
+  if (empty) empty.hidden = visibleCount > 0;
+  renderTokenCardEditor(cards);
+  renderHiddenPanelsBar();
+  applyTokenGridLayout();
 };
+
+
+const SECTION_VIS_KEY = "ip_section_visibility";
+const VIEW_SECTIONS = [
+  { key: "token-banner", id: "section-token-banner", label: "동기화 요약" },
+  { key: "home-actions", id: "section-home-actions", label: "지금 처리할 일" },
+  { key: "external-prompt", id: "external-providers-empty-row", label: "외부 provider 안내" },
+  { key: "ai-ops-recent", id: "section-ai-ops-recent", label: "최근 감리 결과" },
+  { key: "workspace-tasks", id: "workspace-tasks", label: "작업 및 승인" },
+  { key: "local-metrics", id: "section-local-metrics", label: "실행 기록·쿼터 이벤트" },
+];
+const loadSectionVisibility = () => {
+  let stored = null;
+  try {
+    stored = JSON.parse(localStorage.getItem(SECTION_VIS_KEY) || "{}");
+  } catch {
+    stored = null;
+  }
+  const out = {};
+  for (const s of VIEW_SECTIONS) {
+    out[s.key] = stored && typeof stored === "object" && typeof stored[s.key] === "boolean" ? stored[s.key] : true;
+  }
+  return out;
+};
+const sectionVisibility = loadSectionVisibility();
+const persistSectionVisibility = () => {
+  try {
+    localStorage.setItem(SECTION_VIS_KEY, JSON.stringify(sectionVisibility));
+  } catch {
+    /* non-critical */
+  }
+};
+const toggleSectionVisibility = (key, forceVisible) => {
+  if (!(key in sectionVisibility)) return;
+  sectionVisibility[key] = typeof forceVisible === "boolean" ? forceVisible : !sectionVisibility[key];
+  persistSectionVisibility();
+  applySectionVisibility();
+};
+const applySectionVisibility = () => {
+  for (const s of VIEW_SECTIONS) {
+    const el = $(s.id);
+    if (!el) continue;
+    if (s.key === "external-prompt") {
+      el.style.display = (state.externalProviders.length > 0 || sectionVisibility[s.key] === false) ? "none" : "";
+    } else {
+      el.style.display = sectionVisibility[s.key] !== false ? "" : "none";
+    }
+  }
+  renderSectionVisibilityEditor();
+  renderHiddenPanelsBar();
+  applyTokenGridLayout();
+};
+
+function renderSectionVisibilityEditor() {
+  const list = $("section-visibility-editor-list");
+  if (!list) return;
+  list.replaceChildren();
+  for (const s of VIEW_SECTIONS) {
+    const visible = sectionVisibility[s.key] !== false;
+    const row = node("div", undefined, "provider-card-editor-item");
+    row.setAttribute("role", "listitem");
+    const label = node("span", s.label, "provider-card-editor-label");
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "button secondary compact-btn apple-tactile";
+    action.dataset.sectionToggle = s.key;
+    action.textContent = visible ? "숨기기" : "다시 표시";
+    action.setAttribute("aria-label", `${s.label} 영역 ${visible ? "숨기기" : "다시 표시"}`);
+    row.append(label, action);
+    list.append(row);
+  }
+}
+function renderHiddenPanelsBar() {
+  const bar = $("hidden-panels-bar");
+  if (!bar) return;
+  const hiddenItems = [];
+  const cards = [...document.querySelectorAll("#view-tokens .token-providers-grid .provider-card")];
+  for (const card of cards) {
+    if (card.dataset.slotEmpty === "true" || removedTokenCards.has(card.id)) continue;
+    const key = card.dataset.provider || card.querySelector(".provider-toggle[data-provider]")?.dataset.provider;
+    if (!key || providerVisibility[key] !== false) continue;
+    const pillText = card.querySelector(".provider-pill")?.textContent?.trim() || key;
+    const emailText = card.querySelector(".account-email-tag")?.textContent?.trim();
+    const label = emailText && card.querySelector(".account-email-tag")?.style.display !== "none"
+      ? `${pillText} (${emailText})`
+      : pillText;
+    hiddenItems.push({ kind: "provider", key, label });
+  }
+  for (const s of VIEW_SECTIONS) {
+    if (s.key === "external-prompt" && state.externalProviders.length > 0) continue;
+    if (sectionVisibility[s.key] === false) {
+      hiddenItems.push({ kind: "section", key: s.key, label: s.label });
+    }
+  }
+  if (!hiddenItems.length) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  const prefix = node("span", "숨긴 항목:", "hidden-panels-label");
+  const chips = hiddenItems.map((item) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "hidden-restore-chip apple-tactile";
+    if (item.kind === "provider") {
+      chip.dataset.restoreProvider = item.key;
+      chip.onclick = () => {
+        providerVisibility[item.key] = true;
+        persistProviderVisibility();
+        applyProviderVisibility();
+      };
+    } else {
+      chip.dataset.restoreSection = item.key;
+      chip.onclick = () => toggleSectionVisibility(item.key, true);
+    }
+    chip.textContent = `＋ ${item.label}`;
+    chip.title = `${item.label} 다시 표시`;
+    return chip;
+  });
+  const restoreAll = document.createElement("button");
+  restoreAll.type = "button";
+  restoreAll.className = "hidden-restore-chip hidden-restore-all apple-tactile";
+  restoreAll.textContent = "모두 표시";
+  restoreAll.onclick = () => {
+    for (const k of Object.keys(providerVisibility)) providerVisibility[k] = true;
+    for (const s of VIEW_SECTIONS) sectionVisibility[s.key] = true;
+    persistProviderVisibility();
+    persistSectionVisibility();
+    applyProviderVisibility();
+    applySectionVisibility();
+  };
+  bar.replaceChildren(prefix, ...chips, restoreAll);
+}
 
 const EXTERNAL_KEY = "ip_external_providers";
 
@@ -3055,8 +3970,8 @@ const externalCard = (p) => {
   const toggle = document.createElement("button");
   toggle.className = "provider-toggle apple-tactile";
   toggle.dataset.provider = `external-${p.id}`;
-  toggle.title = "블록 접기/펼치기";
-  toggle.textContent = providerVisibility[`external-${p.id}`] !== false ? "접기" : "펼치기";
+  toggle.title = "이 쿼터 카드 숨기기";
+  toggle.textContent = "숨기기";
   toggle.onclick = (e) => {
     e.stopPropagation();
     toggleProvider(`external-${p.id}`);
@@ -3102,9 +4017,309 @@ const renderExternalProviders = () => {
     providerDndController.restoreOrder();
   }
   applyProviderVisibility();
+  const emptyRow = $("external-providers-empty-row");
+  if (emptyRow) {
+    emptyRow.style.display = (state.externalProviders.length > 0 || sectionVisibility["external-prompt"] === false) ? "none" : "";
+  }
   const toggleBtn = $("external-providers-toggle");
-  if (toggleBtn) toggleBtn.style.display = state.externalProviders.length ? "none" : "";
+  if (toggleBtn) toggleBtn.style.display = "";
+  renderHiddenPanelsBar();
+  applyTokenGridLayout();
 };
+
+function getTokenCardLayoutId(card) {
+  return card?.dataset?.provider || card?.id || "";
+}
+
+function clampGridInt(val, min, max) {
+  return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+function ensureCardResizeHandles(card) {
+  if (!card || card.querySelector(".card-resize-handle")) return;
+  for (const dir of ["e", "s", "se"]) {
+    const handle = document.createElement("div");
+    handle.className = `card-resize-handle resize-${dir}`;
+    handle.dataset.resizeDir = dir;
+    handle.setAttribute("aria-hidden", "true");
+    card.appendChild(handle);
+  }
+}
+
+function getGridMetrics(gridEl) {
+  const rect = gridEl.getBoundingClientRect();
+  const cs = getComputedStyle(gridEl);
+  const padLeft = parseFloat(cs.paddingLeft) || 0;
+  const padRight = parseFloat(cs.paddingRight) || 0;
+  const padTop = parseFloat(cs.paddingTop) || 0;
+  const contentWidth = Math.max(200, rect.width - padLeft - padRight);
+  const colPitch = (contentWidth + TOKEN_GRID_GAP) / TOKEN_GRID_COLS;
+  const rowPitch = TOKEN_GRID_ROW_HEIGHT + TOKEN_GRID_GAP;
+  return { rect, padLeft, padTop, colPitch, rowPitch };
+}
+
+function rectsOverlap(a, b) {
+  return (
+    a.col < b.col + b.colSpan
+    && a.col + a.colSpan > b.col
+    && a.row < b.row + b.rowSpan
+    && a.row + a.rowSpan > b.row
+  );
+}
+
+function findFreeGridSlot(layout, existingIds, colSpan, rowSpan) {
+  const spanC = clampGridInt(colSpan, TOKEN_GRID_MIN_COL_SPAN, TOKEN_GRID_MAX_COL_SPAN);
+  const spanR = clampGridInt(rowSpan, TOKEN_GRID_MIN_ROW_SPAN, TOKEN_GRID_MAX_ROW_SPAN);
+  for (let r = 1; r <= 80; r += 1) {
+    for (let c = 1; c <= TOKEN_GRID_COLS - spanC + 1; c += 1) {
+      const candidate = { col: c, row: r, colSpan: spanC, rowSpan: spanR };
+      const hits = existingIds.some((id) => layout[id] && rectsOverlap(candidate, layout[id]));
+      if (!hits) return candidate;
+    }
+  }
+  return { col: 1, row: 1, colSpan: spanC, rowSpan: spanR };
+}
+
+function resolveGridCollisions(priorityId, visibleIds) {
+  const layout = state.tokenGridLayout;
+  if (!layout || !layout[priorityId]) return;
+  const activeIds = visibleIds.filter((id) => Boolean(layout[id]));
+  for (let pass = 0; pass < 30; pass += 1) {
+    let moved = false;
+    for (const id of activeIds) {
+      if (id === priorityId) continue;
+      const item = layout[id];
+      const blocker = layout[priorityId];
+      if (rectsOverlap(item, blocker)) {
+        item.row = blocker.row + blocker.rowSpan;
+        moved = true;
+        continue;
+      }
+      for (const otherId of activeIds) {
+        if (otherId === id || otherId === priorityId) continue;
+        const other = layout[otherId];
+        if (rectsOverlap(item, other)) {
+          if (item.row >= other.row) {
+            item.row = other.row + other.rowSpan;
+          } else {
+            other.row = item.row + item.rowSpan;
+          }
+          moved = true;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+}
+
+function captureCurrentGridLayout(gridEl) {
+  if (!gridEl) return;
+  const cards = [...gridEl.querySelectorAll(".provider-card")].filter(
+    (c) => getComputedStyle(c).display !== "none"
+  );
+  if (!cards.length) return;
+  const { rect, padLeft, padTop, colPitch, rowPitch } = getGridMetrics(gridEl);
+  const measured = [];
+  for (const card of cards) {
+    const id = getTokenCardLayoutId(card);
+    if (!id) continue;
+    if (state.tokenGridLayout[id]) {
+      measured.push({ id, entry: state.tokenGridLayout[id], isNew: false });
+      continue;
+    }
+    const cr = card.getBoundingClientRect();
+    const relX = Math.max(0, cr.left - rect.left - padLeft);
+    const relY = Math.max(0, cr.top - rect.top - padTop);
+    const colSpan = clampGridInt((cr.width + TOKEN_GRID_GAP) / colPitch, TOKEN_GRID_MIN_COL_SPAN, TOKEN_GRID_MAX_COL_SPAN);
+    const col = clampGridInt(relX / colPitch + 1, 1, TOKEN_GRID_COLS - colSpan + 1);
+    const rowSpan = clampGridInt(Math.ceil((cr.height + TOKEN_GRID_GAP) / rowPitch), TOKEN_GRID_MIN_ROW_SPAN, TOKEN_GRID_MAX_ROW_SPAN);
+    const row = Math.max(1, Math.round(relY / rowPitch) + 1);
+    measured.push({ id, entry: { col, row, colSpan, rowSpan }, isNew: true });
+  }
+
+  const placedIds = measured.filter((m) => !m.isNew).map((m) => m.id);
+  for (const m of measured) {
+    if (!m.isNew) continue;
+    const hasConflict = placedIds.some((pid) => rectsOverlap(m.entry, state.tokenGridLayout[pid]));
+    if (hasConflict) {
+      state.tokenGridLayout[m.id] = findFreeGridSlot(state.tokenGridLayout, placedIds, m.entry.colSpan, m.entry.rowSpan);
+    } else {
+      state.tokenGridLayout[m.id] = m.entry;
+    }
+    placedIds.push(m.id);
+  }
+}
+
+function applyTokenGridLayout() {
+  const gridEl = document.querySelector("#view-tokens .token-providers-grid");
+  if (!gridEl) return;
+
+  const hasCustom = Boolean(state.tokenGridLayout && Object.keys(state.tokenGridLayout).length > 0);
+  const useFreeGrid = hasCustom;
+
+  gridEl.classList.toggle("has-free-layout", useFreeGrid);
+
+  const resetBtn = $("token-layout-reset-btn");
+  if (resetBtn) {
+    resetBtn.hidden = !hasCustom;
+  }
+
+  const cards = [...gridEl.querySelectorAll(".provider-card")];
+  if (useFreeGrid) {
+    const visibleNew = cards.filter(
+      (c) => getComputedStyle(c).display !== "none" && getTokenCardLayoutId(c) && !state.tokenGridLayout[getTokenCardLayoutId(c)]
+    );
+    if (visibleNew.length) {
+      const existingIds = Object.keys(state.tokenGridLayout);
+      for (const c of visibleNew) {
+        const id = getTokenCardLayoutId(c);
+        state.tokenGridLayout[id] = findFreeGridSlot(state.tokenGridLayout, existingIds, 4, 8);
+        existingIds.push(id);
+      }
+      saveTokenGridLayout(state.tokenGridLayout);
+    }
+  }
+
+  for (const card of cards) {
+    ensureCardResizeHandles(card);
+    card.draggable = false;
+    const id = getTokenCardLayoutId(card);
+    const pos = id ? state.tokenGridLayout?.[id] : null;
+    if (useFreeGrid && pos) {
+      const col = clampGridInt(pos.col || 1, 1, TOKEN_GRID_COLS);
+      const colSpan = clampGridInt(pos.colSpan || 4, TOKEN_GRID_MIN_COL_SPAN, TOKEN_GRID_COLS - col + 1);
+      const row = Math.max(1, Math.round(pos.row || 1));
+      const rowSpan = clampGridInt(pos.rowSpan || 6, TOKEN_GRID_MIN_ROW_SPAN, TOKEN_GRID_MAX_ROW_SPAN);
+      card.style.gridColumn = `${col} / span ${colSpan}`;
+      card.style.gridRow = `${row} / span ${rowSpan}`;
+      card.classList.add("has-custom-size");
+    } else {
+      card.style.removeProperty("grid-column");
+      card.style.removeProperty("grid-row");
+      card.classList.remove("has-custom-size");
+    }
+  }
+}
+
+let tokenGridInteractionBound = false;
+function bindTokenGridInteractions() {
+  if (tokenGridInteractionBound) return;
+  const gridEl = document.querySelector("#view-tokens .token-providers-grid");
+  if (!gridEl) return;
+  tokenGridInteractionBound = true;
+
+  gridEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || window.innerWidth <= 520) return;
+    const handle = e.target.closest(".card-resize-handle");
+    const card = (handle || e.target).closest(".provider-card");
+    if (!card || !gridEl.contains(card)) return;
+    if (!handle && e.target.closest("button, input, select, textarea, a, label, .prewarm-action, .provider-toggle, .prewarm-settings-btn")) {
+      return;
+    }
+
+    const cardId = getTokenCardLayoutId(card);
+    if (!cardId) return;
+
+    const resizeDir = handle?.dataset?.resizeDir || "";
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const DRAG_THRESHOLD_PX = 5;
+
+    let active = false;
+    let orig = null;
+    let next = null;
+    let colPitch = 1;
+    let rowPitch = 1;
+    let ghost = null;
+    let ghostBadge = null;
+
+    const syncGhostAndCard = (box) => {
+      ghost.style.gridColumn = `${box.col} / span ${box.colSpan}`;
+      ghost.style.gridRow = `${box.row} / span ${box.rowSpan}`;
+      ghostBadge.textContent = `${box.colSpan}×${box.rowSpan}`;
+      card.style.gridColumn = `${box.col} / span ${box.colSpan}`;
+      card.style.gridRow = `${box.row} / span ${box.rowSpan}`;
+    };
+
+    const startInteraction = () => {
+      if (active) return;
+      active = true;
+      window.getSelection?.()?.removeAllRanges?.();
+      captureCurrentGridLayout(gridEl);
+      applyTokenGridLayout();
+      orig = { ...(state.tokenGridLayout[cardId] || { col: 1, row: 1, colSpan: 4, rowSpan: 6 }) };
+      next = { ...orig };
+      ({ colPitch, rowPitch } = getGridMetrics(gridEl));
+
+      ghost = document.createElement("div");
+      ghost.className = "grid-snap-ghost";
+      ghostBadge = document.createElement("span");
+      ghostBadge.className = "grid-snap-badge";
+      ghost.appendChild(ghostBadge);
+      gridEl.appendChild(ghost);
+
+      gridEl.classList.add("is-grid-dragging");
+      card.classList.add("is-grid-interacting");
+      syncGhostAndCard(next);
+      try {
+        card.setPointerCapture?.(e.pointerId);
+      } catch {
+        /* ignore pointer capture errors in headless tests */
+      }
+    };
+
+    if (resizeDir) {
+      e.preventDefault();
+      startInteraction();
+    }
+
+    const onMove = (ev) => {
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+        ev.preventDefault();
+        startInteraction();
+      }
+      const dCols = Math.round((ev.clientX - startX) / colPitch);
+      const dRows = Math.round((ev.clientY - startY) / rowPitch);
+      if (resizeDir) {
+        const nextColSpan = (resizeDir === "e" || resizeDir === "se")
+          ? clampGridInt(orig.colSpan + dCols, TOKEN_GRID_MIN_COL_SPAN, TOKEN_GRID_COLS - orig.col + 1)
+          : orig.colSpan;
+        const nextRowSpan = (resizeDir === "s" || resizeDir === "se")
+          ? clampGridInt(orig.rowSpan + dRows, TOKEN_GRID_MIN_ROW_SPAN, TOKEN_GRID_MAX_ROW_SPAN)
+          : orig.rowSpan;
+        next = { col: orig.col, row: orig.row, colSpan: nextColSpan, rowSpan: nextRowSpan };
+      } else {
+        const nextCol = clampGridInt(orig.col + dCols, 1, TOKEN_GRID_COLS - orig.colSpan + 1);
+        const nextRow = Math.max(1, orig.row + dRows);
+        next = { col: nextCol, row: nextRow, colSpan: orig.colSpan, rowSpan: orig.rowSpan };
+      }
+      syncGhostAndCard(next);
+    };
+
+    const onEnd = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      if (!active) return;
+      ghost?.remove();
+      gridEl.classList.remove("is-grid-dragging");
+      card.classList.remove("is-grid-interacting");
+      state.tokenGridLayout[cardId] = next;
+      const visibleIds = [...gridEl.querySelectorAll(".provider-card")]
+        .filter((c) => getComputedStyle(c).display !== "none")
+        .map(getTokenCardLayoutId)
+        .filter(Boolean);
+      resolveGridCollisions(cardId, visibleIds);
+      saveTokenGridLayout(state.tokenGridLayout);
+      applyTokenGridLayout();
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  });
+}
 const renderExternalCard = (p) => {
   const card = document.getElementById(`provider-external-${p.id}`);
   if (!card) return;
@@ -3418,40 +4633,217 @@ function setPollInterval(ms) {
   });
 }
 
-function getModelPrewarmMode(prefix) {
-  return state.quotaSettings.prewarmModes[prefix] || "click";
+function isIdeActiveAccountEmail(email) {
+  const lower = String(email || "").trim().toLowerCase();
+  if (!lower) return false;
+  const ts = state.tokenStatus;
+  if (ts?.activeIdeAccountEmail && String(ts.activeIdeAccountEmail).trim().toLowerCase() === lower) {
+    return true;
+  }
+  const acc = findAccountByEmail(ts?.accounts, lower);
+  return Boolean(acc?.isIdeActive);
 }
 
-function setModelPrewarmMode(prefix, mode) {
-  const previous = state.quotaSettings.prewarmModes[prefix];
-  state.quotaSettings = { ...state.quotaSettings, prewarmModes: { ...state.quotaSettings.prewarmModes, [prefix]: mode }, prewarmMode: prefix === "antigravity" ? mode : state.quotaSettings.prewarmMode };
+async function restartBrokerFromUi() {
+  if (state.brokerRestarting) return;
+  state.brokerRestarting = true;
+  const topBtn = $("broker-restart-btn");
+  const settingsBtn = $("settings-broker-restart-btn");
+  const connLabel = $("connection-label");
+  if (topBtn) topBtn.disabled = true;
+  if (settingsBtn) settingsBtn.disabled = true;
+  if (connLabel) connLabel.textContent = "브로커 재시작 중…";
+  showToast("🔄 브로커를 재시작하는 중입니다…");
+  const wasOffline = !state.brokerOnline;
+  const previousPid = state.brokerHealth?.pid;
+  let unsupported = false;
+  let usedTauriSpawn = false;
+  if (wasOffline && isTauri()) {
+    try {
+      await invoke("restart_broker");
+      usedTauriSpawn = true;
+    } catch (err) {
+      showToast(`브로커 시작 실패: ${err?.message || err}`, true);
+    }
+  }
+  if (!usedTauriSpawn) {
+    try {
+      const res = await fetch(`${BASE}/v1/broker/restart`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (res.status === 501) {
+        unsupported = true;
+        showToast("이 브로커 호스트는 자동 재시작을 지원하지 않습니다.", true);
+        return;
+      }
+    } catch {
+      // Expected if broker is offline or socket closes immediately while restarting.
+    }
+  }
+  if (!unsupported) {
+    let sawOffline = wasOffline;
+    const deadline = Date.now() + (wasOffline && !isTauri() ? 4500 : 15000);
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      try {
+        const healthRes = await fetch(`${BASE}/health`, { cache: "no-store" });
+        if (healthRes.ok) {
+          const health = await healthRes.json();
+          const pidChanged = previousPid && health?.pid && health.pid !== previousPid;
+          if (pidChanged || sawOffline) {
+            showToast("✅ 브로커가 재시작되었습니다. 화면을 새로고침합니다…");
+            setTimeout(() => window.location.reload(), 400);
+            return;
+          }
+        } else {
+          sawOffline = true;
+        }
+      } catch {
+        sawOffline = true;
+      }
+    }
+    if (wasOffline && !isTauri()) {
+      showToast("브로커가 완전히 꺼져 있어 브라우저에서 직접 시작할 수 없습니다. Antigravity IDE 또는 IPCC 앱을 실행해 주세요.", true);
+    } else {
+      showToast("브로커 재시작 응답을 기다리는 중 시간 초과되었습니다. 잠시 후 새로고침해 주세요.", true);
+    }
+  }
+  state.brokerRestarting = false;
+  if (topBtn) topBtn.disabled = false;
+  if (settingsBtn) settingsBtn.disabled = false;
+  void refresh({ force: true });
+}
+
+function getModelPrewarmMode(prefix, windowType = "5h", accountEmail = state.activePrewarmAccount) {
+  const isWeekly = windowType === "weekly";
+  const globalMap = isWeekly ? (state.quotaSettings.weeklyPrewarmModes || {}) : (state.quotaSettings.prewarmModes || {});
+  const accountMap = isWeekly ? (state.quotaSettings.accountWeeklyPrewarmModes || {}) : (state.quotaSettings.accountPrewarmModes || {});
+  if ((prefix === "antigravity" || prefix === "opus") && accountEmail) {
+    const emailLower = String(accountEmail).trim().toLowerCase();
+    const override = accountMap[emailLower]?.[prefix];
+    if (override) return override;
+    if (isIdeActiveAccountEmail(emailLower)) {
+      return globalMap[prefix] || "click";
+    }
+    return "click";
+  }
+  return globalMap[prefix] || "click";
+}
+
+function setModelPrewarmMode(prefix, mode, windowType = "5h", accountEmail = state.activePrewarmAccount) {
+  const isWeekly = windowType === "weekly";
+  const previousPrewarmModes = { ...state.quotaSettings.prewarmModes };
+  const previousPrewarmMode = state.quotaSettings.prewarmMode;
+  const previousAccountPrewarmModes = state.quotaSettings.accountPrewarmModes
+    ? JSON.parse(JSON.stringify(state.quotaSettings.accountPrewarmModes))
+    : {};
+  const previousWeeklyPrewarmModes = { ...(state.quotaSettings.weeklyPrewarmModes || { antigravity: "click", opus: "click", codex: "click" }) };
+  const previousAccountWeeklyPrewarmModes = state.quotaSettings.accountWeeklyPrewarmModes
+    ? JSON.parse(JSON.stringify(state.quotaSettings.accountWeeklyPrewarmModes))
+    : {};
+
+  const isAccountScoped = Boolean((prefix === "antigravity" || prefix === "opus") && accountEmail);
+  const emailLower = isAccountScoped ? String(accountEmail).trim().toLowerCase() : "";
+
+  if (isWeekly) {
+    let nextWeeklyModes = { ...(state.quotaSettings.weeklyPrewarmModes || { antigravity: "click", opus: "click", codex: "click" }) };
+    let nextAccountWeeklyModes = state.quotaSettings.accountWeeklyPrewarmModes
+      ? { ...state.quotaSettings.accountWeeklyPrewarmModes }
+      : {};
+    if (isAccountScoped && emailLower) {
+      nextAccountWeeklyModes = {
+        ...nextAccountWeeklyModes,
+        [emailLower]: {
+          ...(nextAccountWeeklyModes[emailLower] || {}),
+          [prefix]: mode,
+        },
+      };
+      if (isIdeActiveAccountEmail(emailLower)) {
+        nextWeeklyModes[prefix] = mode;
+      }
+    } else {
+      nextWeeklyModes[prefix] = mode;
+    }
+    state.quotaSettings = {
+      ...state.quotaSettings,
+      weeklyPrewarmModes: nextWeeklyModes,
+      accountWeeklyPrewarmModes: nextAccountWeeklyModes,
+    };
+  } else {
+    let nextPrewarmModes = { ...state.quotaSettings.prewarmModes };
+    let nextPrewarmMode = state.quotaSettings.prewarmMode;
+    let nextAccountModes = state.quotaSettings.accountPrewarmModes
+      ? { ...state.quotaSettings.accountPrewarmModes }
+      : {};
+
+    if (isAccountScoped && emailLower) {
+      nextAccountModes = {
+        ...nextAccountModes,
+        [emailLower]: {
+          ...(nextAccountModes[emailLower] || {}),
+          [prefix]: mode,
+        },
+      };
+      if (isIdeActiveAccountEmail(emailLower)) {
+        nextPrewarmModes[prefix] = mode;
+        if (prefix === "antigravity") nextPrewarmMode = mode;
+      }
+    } else {
+      nextPrewarmModes[prefix] = mode;
+      if (prefix === "antigravity") nextPrewarmMode = mode;
+    }
+
+    state.quotaSettings = {
+      ...state.quotaSettings,
+      prewarmModes: nextPrewarmModes,
+      prewarmMode: nextPrewarmMode,
+      accountPrewarmModes: nextAccountModes,
+    };
+  }
   renderPrewarmToolbar(state.activePrewarmTarget || "all");
-  void saveQuotaSettings({ message: `${prefix} 프리웜 모드가 '${mode}'(으)로 설정되었습니다.` }).then((saved) => {
-    if (!saved && state.quotaSettings.prewarmModes[prefix] === mode) {
-      state.quotaSettings.prewarmModes[prefix] = previous || "click";
+  const windowLabel = isWeekly ? "주간" : "5시간";
+  const msg = isAccountScoped
+    ? `${accountEmail} · ${prefix} (${windowLabel}) 프리웜 모드가 '${mode}'(으)로 설정되었습니다.`
+    : `${prefix} (${windowLabel}) 프리웜 모드가 '${mode}'(으)로 설정되었습니다.`;
+  void saveQuotaSettings({ message: msg }).then((saved) => {
+    if (!saved) {
+      state.quotaSettings = {
+        ...state.quotaSettings,
+        prewarmModes: previousPrewarmModes,
+        prewarmMode: previousPrewarmMode,
+        accountPrewarmModes: previousAccountPrewarmModes,
+        weeklyPrewarmModes: previousWeeklyPrewarmModes,
+        accountWeeklyPrewarmModes: previousAccountWeeklyPrewarmModes,
+      };
       renderPrewarmToolbar(state.activePrewarmTarget || "all");
     }
   });
 }
 
-function openPrewarmModal(targetKey = "all") {
+function openPrewarmModal(targetKey = "all", accountEmail = "") {
   state.activePrewarmTarget = targetKey;
+  state.activePrewarmAccount = String(accountEmail || "").trim();
   const modal = $("prewarm-settings-modal");
   if (!modal) return;
   const titleEl = $("prewarm-modal-title");
   const subEl = $("prewarm-modal-subtitle");
-  if (targetKey === "antigravity") {
-    if (titleEl) titleEl.textContent = "Antigravity IDE 자동 프리웜 설정";
-    if (subEl) subEl.textContent = "Antigravity 기본 계정의 5시간 윈도우 프리웜 모드를 설정합니다.";
+  if ((targetKey === "antigravity" || targetKey === "antigravity-2") && accountEmail) {
+    if (titleEl) titleEl.textContent = `${accountEmail} 자동 프리웜 설정`;
+    if (subEl) subEl.textContent = `${accountEmail} 계정의 5시간 및 주간(Weekly) 윈도우 프리웜 모드를 설정합니다.`;
+  } else if (targetKey === "antigravity") {
+    if (titleEl) titleEl.textContent = "Antigravity 자동 프리웜 설정";
+    if (subEl) subEl.textContent = "Antigravity 계정의 5시간 및 주간(Weekly) 윈도우 프리웜 모드를 설정합니다.";
   } else if (targetKey === "antigravity-2") {
-    if (titleEl) titleEl.textContent = "Antigravity 2.0 자동 프리웜 설정";
-    if (subEl) subEl.textContent = "Antigravity 2.0 보조 계정의 5시간 윈도우 프리웜 모드를 설정합니다.";
+    if (titleEl) titleEl.textContent = "Antigravity 보조 계정 자동 프리웜 설정";
+    if (subEl) subEl.textContent = "Antigravity 계정의 5시간 및 주간(Weekly) 윈도우 프리웜 모드를 설정합니다.";
   } else if (targetKey === "openai") {
     if (titleEl) titleEl.textContent = "OpenAI (ChatGPT) 자동 프리웜 설정";
-    if (subEl) subEl.textContent = "OpenAI ChatGPT의 5시간 윈도우 프리웜 모드를 설정합니다.";
+    if (subEl) subEl.textContent = "OpenAI ChatGPT의 5시간 및 주간(Weekly) 윈도우 프리웜 모드를 설정합니다.";
   } else {
     if (titleEl) titleEl.textContent = "AI 모델 자동 프리웜 설정";
-    if (subEl) subEl.textContent = "5시간 윈도우 100% 충전 시 자동 프리웜 트리거 정책";
+    if (subEl) subEl.textContent = "5시간 및 주간(Weekly) 윈도우 100% 충전 시 자동 프리웜 트리거 정책";
   }
   renderPrewarmToolbar(targetKey);
   modal.classList.remove("hidden");
@@ -3462,24 +4854,43 @@ function closePrewarmModal() {
   if (!modal) return;
   modal.classList.add("hidden");
   state.activePrewarmTarget = "all";
+  state.activePrewarmAccount = "";
   renderPrewarmToolbar("all");
+}
+
+function openPlaybookRuleModal(category) {
+  state.activePlaybookCategory = category;
+  const modal = $("playbook-rule-modal");
+  if (!modal) return;
+  const titleEl = $("playbook-modal-title");
+  if (titleEl) titleEl.textContent = `${category} 절차 규칙 추가`;
+  if ($("playbook-rule-trigger")) $("playbook-rule-trigger").value = "";
+  if ($("playbook-rule-text")) $("playbook-rule-text").value = "";
+  modal.classList.remove("hidden");
+  requestAnimationFrame(() => $("playbook-rule-trigger")?.focus());
+}
+
+function closePlaybookRuleModal() {
+  const modal = $("playbook-rule-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  state.activePlaybookCategory = null;
 }
 
 function renderPrewarmToolbar(targetKey = state.activePrewarmTarget || "all") {
   const modalBody = $("prewarm-modal-body");
-  const el = $("token-prewarm-toolbar") || modalBody;
+  const el = modalBody;
   if (!el) return;
 
   const inner = node("div", undefined, "prewarm-toolbar-inner");
   const titleGroup = node("div", undefined, "prewarm-title-group");
   titleGroup.append(
     node("span", "⚡", "prewarm-icon"),
-    node("span", "5시간 자동 프리웜 설정:", "prewarm-label"),
+    node("span", "자동 프리웜 설정 (5시간 · 주간):", "prewarm-label"),
   );
 
   let targets = [
     { key: "antigravity", label: "Gemini" },
-    { key: "argon", label: "Argon 4" },
     { key: "opus", label: "Claude" },
     { key: "codex", label: "ChatGPT" },
   ];
@@ -3487,7 +4898,6 @@ function renderPrewarmToolbar(targetKey = state.activePrewarmTarget || "all") {
   if (targetKey === "antigravity" || targetKey === "antigravity-2") {
     targets = [
       { key: "antigravity", label: "Gemini" },
-      { key: "argon", label: "Argon 4" },
       { key: "opus", label: "Claude" },
     ];
   } else if (targetKey === "openai") {
@@ -3497,6 +4907,10 @@ function renderPrewarmToolbar(targetKey = state.activePrewarmTarget || "all") {
   }
 
   const grid = node("div", undefined, "prewarm-targets-grid");
+  const windows = [
+    { key: "5h", label: "5시간" },
+    { key: "weekly", label: "주간" },
+  ];
   const modes = [
     { key: "click", label: "Click", title: "수동 클릭 모드" },
     { key: "once", label: "Once", title: "다음 100% 도달 시 1회 자동 실행 후 Click 모드로 복귀" },
@@ -3504,24 +4918,34 @@ function renderPrewarmToolbar(targetKey = state.activePrewarmTarget || "all") {
   ];
 
   for (const t of targets) {
-    const currentMode = getModelPrewarmMode(t.key);
-    const row = node("div", undefined, "prewarm-target-row");
-    const label = node("span", t.label, "prewarm-target-label");
-    const options = node("div", undefined, "prewarm-mode-options");
-    options.setAttribute("role", "radiogroup");
-    options.setAttribute("aria-label", `${t.label} Pre-warm Mode`);
+    const group = node("div", undefined, "prewarm-target-group");
+    group.dataset.prewarmGroup = t.key;
+    group.append(node("div", t.label, "prewarm-target-heading"));
 
-    for (const m of modes) {
-      const btn = button(m.label, `prewarm-mode-btn ${currentMode === m.key ? "active" : ""}`.trim());
-      btn.type = "button";
-      btn.title = `${t.label} - ${m.title}`;
-      btn.onclick = () => {
-        setModelPrewarmMode(t.key, m.key);
-      };
-      options.append(btn);
+    for (const w of windows) {
+      const currentMode = getModelPrewarmMode(t.key, w.key);
+      const row = node("div", undefined, "prewarm-target-row");
+      const label = node("span", w.label, "prewarm-window-label");
+      const options = node("div", undefined, "prewarm-mode-options");
+      options.setAttribute("role", "radiogroup");
+      options.setAttribute("aria-label", `${t.label} ${w.label} Pre-warm Mode`);
+
+      for (const m of modes) {
+        const btn = button(m.label, `prewarm-mode-btn ${currentMode === m.key ? "active" : ""}`.trim());
+        btn.type = "button";
+        btn.dataset.prewarmModel = t.key;
+        btn.dataset.prewarmWindowMode = w.key;
+        btn.dataset.prewarmMode = m.key;
+        btn.title = `${t.label} (${w.label}) - ${m.title}`;
+        btn.onclick = () => {
+          setModelPrewarmMode(t.key, m.key, w.key);
+        };
+        options.append(btn);
+      }
+      row.append(label, options);
+      group.append(row);
     }
-    row.append(label, options);
-    grid.append(row);
+    grid.append(group);
   }
 
   inner.append(titleGroup, grid);
@@ -3588,14 +5012,24 @@ applyTheme(localStorage.getItem("ipcc.liquidTheme") || "titanium");
 
 // Initial setup
 state.externalProviders = loadExternalProviders();
+if (!state.tokenStatus) {
+  const cached = loadCachedTokenStatusSnapshot();
+  if (cached) {
+    state.tokenStatus = cached.tokenStatus;
+    state.lastSyncAt = cached.lastSyncAt;
+    state.tokenStatusRefreshing = true;
+  }
+}
 bindEvents();
-switchTab("tokens"); // DEFAULT ON OPEN
+switchTab(location.hash || initialTabTarget()); // default Tokens; migrate known tab/hash entries
 renderTokens();
 renderMainAgent();
 renderHomeStats();
 renderAgents();
 renderTasks();
 renderExternalProviders();
+applyTokenGridLayout();
+bindTokenGridInteractions();
 renderHubEcosystem();
 renderHubTodos();
 renderHubPlaybooks();

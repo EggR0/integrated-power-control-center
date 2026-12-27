@@ -118,19 +118,36 @@ async function main() {
     await waitForHealth(port, restarted);
     const tasks = await getJson(port, "/v1/tasks");
     assert.ok(tasks.tasks.some((entry) => entry.id === task.id), "restart reads the same migrated canonical ledger");
+
+    const mcpAttached = spawn(process.execPath, [path.join(isolated, "mcp-server.js")], { cwd: temp, env, stdio: ["pipe", "pipe", "pipe"] });
+    try {
+      const attachedOutput = await mcpRequest(mcpAttached, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+      const parsedAttached = parseJsonRpcLines(attachedOutput);
+      assert.ok(parsedAttached.some((msg) => msg?.result?.tools?.some((tool) => tool.name === "integrated_power_list_tasks")), "MCP launcher coexists cleanly when HTTP broker already owns the port");
+    } finally {
+      await stop(mcpAttached);
+    }
   } finally {
     await stop(restarted);
   }
 
+  const expectedBrokerVersion = JSON.parse(fs.readFileSync(path.join(runtimeBroker, "broker-manifest.json"), "utf8")).brokerVersion;
   const mcp = spawn(process.execPath, [path.join(isolated, "mcp-server.js")], { cwd: temp, env, stdio: ["pipe", "pipe", "pipe"] });
   try {
     const output = await mcpRequest(mcp, { jsonrpc: "2.0", id: 1, method: "tools/list" });
-    assert.ok(output.includes("integrated_power_list_tasks"), "MCP launcher starts using the same canonical ledger package");
+    const parsedMessages = parseJsonRpcLines(output);
+    assert.ok(parsedMessages.some((msg) => msg?.result?.tools?.some((tool) => tool.name === "integrated_power_list_tasks")), "MCP launcher starts using the same canonical ledger package with uncorrupted JSON-RPC stdout");
+    await waitForHealth(port, mcp);
+    const mcpHealth = await getJson(port, "/health");
+    assert.equal(mcpHealth.service, "integrated-power-broker");
+    assert.equal(mcpHealth.brokerVersion, expectedBrokerVersion);
+    const mcpTasks = await getJson(port, "/v1/tasks");
+    assert.ok(mcpTasks.tasks.some((entry) => entry.id === task.id), "MCP-hosted HTTP broker exposes the same canonical ledger tasks");
   } finally {
     await stop(mcp);
   }
 
-  process.stdout.write(JSON.stringify({ port, taskId: task.id, canonicalLedger: path.join(stateRoot, "broker", "events.enc.jsonl"), httpRestartContinuity: true, mcpStarted: true }));
+  process.stdout.write(JSON.stringify({ port, taskId: task.id, canonicalLedger: path.join(stateRoot, "broker", "events.enc.jsonl"), httpRestartContinuity: true, mcpStarted: true, mcpHttpAutoStarted: true, mcpHealthVersion: expectedBrokerVersion }));
 }
 
 function freePort() {
@@ -172,13 +189,23 @@ function getJson(port, route) {
   });
 }
 
+function parseJsonRpcLines(output) {
+  const lines = output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  assert.ok(lines.length > 0, "MCP server produced at least one JSON-RPC response line");
+  return lines.map((line) => JSON.parse(line));
+}
+
 function mcpRequest(child, request) {
   return new Promise((resolve, reject) => {
     let output = "";
     const timeout = setTimeout(() => reject(new Error(`MCP startup timed out: ${output}`)), 10000);
     child.stdout.setEncoding("utf8").on("data", (chunk) => {
       output += chunk;
-      if (output.includes("integrated_power_list_tasks")) { clearTimeout(timeout); resolve(output); }
+      const completeLines = output.split(/\r?\n/).slice(0, -1);
+      if (completeLines.some((line) => line.includes("integrated_power_list_tasks"))) {
+        clearTimeout(timeout);
+        resolve(output);
+      }
     });
     child.once("error", (error) => { clearTimeout(timeout); reject(error); });
     child.stdin.write(`${JSON.stringify(request)}\n`);
