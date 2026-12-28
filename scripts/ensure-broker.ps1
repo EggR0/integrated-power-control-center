@@ -2,6 +2,7 @@
 $ErrorActionPreference = "SilentlyContinue"
 $port = 37241
 $alive = $false
+$legacyWarning = $null
 
 try {
     $req = [System.Net.WebRequest]::Create("http://127.0.0.1:$port/health")
@@ -9,6 +10,20 @@ try {
     $resp = $req.GetResponse()
     if ($resp.StatusCode -eq 200) {
         $alive = $true
+        $reader = New-Object System.IO.StreamReader($resp.GetResponseStream())
+        $body = $reader.ReadToEnd()
+        $reader.Close()
+        $health = $body | ConvertFrom-Json
+        if (-not $health -or $health.service -ne "integrated-power-broker" -or [int]$health.schemaVersion -lt 2) {
+            $runningVer = if ($health.brokerVersion) { $health.brokerVersion } else { "legacy" }
+            $runningSchema = if ($null -ne $health.schemaVersion) { [int]$health.schemaVersion } else { 0 }
+            $legacyWarning = @{
+                warning = "incompatible_legacy_broker"
+                port = $port
+                runningVersion = $runningVer
+                runningSchemaVersion = $runningSchema
+            } | ConvertTo-Json -Compress
+        }
     }
     $resp.Close()
 } catch {
@@ -154,4 +169,8 @@ public static class IntegratedPowerWindowlessLauncher {
     }
 }
 
-Write-Output "{}"
+if ($legacyWarning) {
+    Write-Output $legacyWarning
+} else {
+    Write-Output "{}"
+}

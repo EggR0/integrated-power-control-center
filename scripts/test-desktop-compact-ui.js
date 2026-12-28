@@ -270,8 +270,7 @@ const readAccountHeaders=()=>({
   slot2State:doc.getElementById("antigravity-2-provider-state-tag")?.textContent||"",
   slot2Class:doc.getElementById("antigravity-2-provider-state-tag")?.className||"",
   slot1WeeklyLabel:doc.getElementById("label-gemini-weekly")?.textContent||"",
-  slot1ArgonHidden:doc.querySelector('#provider-antigravity [data-model-group="argon"]')?.style.display==="none",
-  slot2ArgonVisible:doc.querySelector('#provider-antigravity-2 [data-model-group="argon"]')?.style.display!=="none",
+  argonBlockCount:doc.querySelectorAll('[data-model-group="argon"]').length,
   slot2OpusHidden:doc.querySelector('#provider-antigravity-2 [data-model-group="opus"]')?.style.display==="none",
 });
 const multiSplitHeaders=readAccountHeaders();
@@ -401,11 +400,11 @@ document.title=JSON.stringify({results,quotaExpandedByDefault,legacyToast,action
         assert(gauge.background.includes("linear-gradient") && (gauge.background.match(/rgba\(255, 255, 255, 0\.55\)/g) || []).length === (segments - 1) * 2, `desktop gauge ${index} computed gradient must retain the shared ${segments}-segment positions`);
       }
     }
-    assert.equal(actionStates.length, 7, `desktop must render separate 5h and weekly trigger buttons for canonical models: ${JSON.stringify(actionStates)}`);
-    assert.deepEqual(actionStates.map((button) => button.windowId).sort(), ["argon-weekly", "codex-5h", "codex-weekly", "gemini-5h", "gemini-weekly", "opus-5h", "opus-weekly"]);
-    assert.deepEqual(actionStates.map((button) => button.model).sort(), ["antigravity", "antigravity", "argon", "codex", "codex", "opus", "opus"]);
+    assert.equal(actionStates.length, 6, `desktop must render separate 5h and weekly trigger buttons for canonical models: ${JSON.stringify(actionStates)}`);
+    assert.deepEqual(actionStates.map((button) => button.windowId).sort(), ["codex-5h", "codex-weekly", "gemini-5h", "gemini-weekly", "opus-5h", "opus-weekly"]);
+    assert.deepEqual(actionStates.map((button) => button.model).sort(), ["antigravity", "antigravity", "codex", "codex", "opus", "opus"]);
     assert(actionStates.every((button) => !button.disabled && button.title.includes("확인되지 않습니다")), `Ready model action buttons must be enabled with truthful titles: ${JSON.stringify(actionStates)}`);
-    assert.deepEqual(prewarmRequests.map((request) => `${request.model}:${request.window || "5h"}`).sort(), ["antigravity:5h", "antigravity:weekly", "argon:weekly", "codex:5h", "codex:weekly", "opus:5h", "opus:weekly"], "mode selection must not trigger prewarm; each 5h and weekly action button must call its model+window through the fake broker");
+    assert.deepEqual(prewarmRequests.map((request) => `${request.model}:${request.window || "5h"}`).sort(), ["antigravity:5h", "antigravity:weekly", "codex:5h", "codex:weekly", "opus:5h", "opus:weekly"], "mode selection must not trigger prewarm; each 5h and weekly action button must call its model+window through the fake broker");
     assert(codexCountdown.includes("Ready") || codexCountdown.includes("Refreshes in"), `ChatGPT 5h countdown/status element must be restored: ${codexCountdown}`);
     assert.equal(wideLabels.length, 0, `provider controls and status labels must remain single-line at the normal 900px desktop viewport: ${JSON.stringify(wideLabels)}`);
     assert.equal(hideBtnAlignErrors.length, 0, `all 숨기기 buttons must align to the top-right of their card/section: ${JSON.stringify(hideBtnAlignErrors)}`);
@@ -426,8 +425,7 @@ document.title=JSON.stringify({results,quotaExpandedByDefault,legacyToast,action
     assert.equal(multiSplitHeaders.slot2State, "Active 2.0", `slot 2 state tag must show Active 2.0: ${JSON.stringify(multiSplitHeaders)}`);
     assert(multiSplitHeaders.slot2Class.includes("active-agy2"), `slot 2 state tag must include active-agy2 class: ${JSON.stringify(multiSplitHeaders)}`);
     assert.equal(multiSplitHeaders.slot1WeeklyLabel, "99.99% remaining", `99.99833% must format as 99.99% remaining, never 100.00%: ${JSON.stringify(multiSplitHeaders)}`);
-    assert.equal(multiSplitHeaders.slot1ArgonHidden, true, `unreported Argon block must be hidden on slot 1: ${JSON.stringify(multiSplitHeaders)}`);
-    assert.equal(multiSplitHeaders.slot2ArgonVisible, true, `reported Argon block must stay visible on slot 2: ${JSON.stringify(multiSplitHeaders)}`);
+    assert.equal(multiSplitHeaders.argonBlockCount, 0, `Argon 4 must be permanently removed from DOM: ${JSON.stringify(multiSplitHeaders)}`);
     assert.equal(multiSplitHeaders.slot2OpusHidden, true, `unreported Claude block must be hidden on slot 2: ${JSON.stringify(multiSplitHeaders)}`);
     assert.equal(multiSplitWideLabels.length, 0, `multi-account provider badges must stay single-line at 900px: ${JSON.stringify(multiSplitWideLabels)}`);
     for (const item of multiSplitCompact) {

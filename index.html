@@ -16,7 +16,7 @@
         </div>
         <div class="titlebar-center">
           <span class="titlebar-title">IPCC · 통신 통합 관제소</span>
-          <span id="broker-footer" class="titlebar-version-badge">v0.17.0 · loopback 37241</span>
+          <span id="broker-footer" class="titlebar-version-badge">v0.17.1 · loopback 37241</span>
         </div>
         <div class="titlebar-right">
           <button id="nav-settings" class="nav-link page-header-control" type="button" data-section="settings" aria-label="설정" title="설정">⚙</button>
@@ -130,32 +130,6 @@
                   </div>
                 </div>
 
-                <!-- Argon 4 -->
-                <div class="model-block" data-model-group="argon" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
-                  <div class="model-name-row">
-                    <h4>Gemini 4 Argon</h4>
-                    <button id="prewarm-argon-weekly" class="prewarm-action apple-tactile" type="button" data-prewarm-window="argon" data-window-id="argon-weekly"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
-                  </div>
-                  <div id="row-argon-5h" class="quota-window-row" style="display: none;">
-                    <div class="window-info">
-                      <span class="window-name">5Hours</span>
-                      <span id="label-argon-5h" class="window-val">--% remaining</span>
-                    </div>
-                    <p id="reset-argon-5h" class="window-countdown">· Waiting for quota</p>
-                    <div class="progress-track"><div id="bar-argon-5h" class="progress-fill gemini" style="width: 0%;"></div></div>
-                    <p id="tokens-argon-5h" class="window-tokens"></p>
-                  </div>
-                  <div class="quota-window-row">
-                    <div class="window-info">
-                      <span class="window-name">Weekly</span>
-                      <span id="label-argon-weekly" class="window-val">--% remaining</span>
-                    </div>
-                    <p id="reset-argon-weekly" class="window-countdown">· Waiting for quota</p>
-                    <div class="progress-track"><div id="bar-argon-weekly" class="progress-fill gemini" style="width: 0%;"></div></div>
-                    <p id="tokens-argon-weekly" class="window-tokens"></p>
-                  </div>
-                </div>
-
                 <!-- Claude -->
                 <div class="model-block" data-model-group="opus" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
                   <div class="model-name-row">
@@ -224,32 +198,6 @@
                     </div>
                     <div class="progress-track"><div id="bar-agy2-gemini-weekly" class="progress-fill gemini" style="width: 0%;"></div></div>
                     <p id="tokens-agy2-gemini-weekly" class="window-tokens"></p>
-                  </div>
-                </div>
-
-                <!-- Argon 4 -->
-                <div class="model-block" data-model-group="argon" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--glass-border-subtle);">
-                  <div class="model-name-row">
-                    <h4>Gemini 4 Argon</h4>
-                    <button id="prewarm-agy2-argon-weekly" class="prewarm-action apple-tactile" type="button" data-account-prewarm="argon" data-window-id="argon-weekly"><span class="prewarm-action-full">⚡ Pre-warm</span><span class="prewarm-action-medium">⚡ Prewarm</span><span class="prewarm-action-short">⚡ Pre</span></button>
-                  </div>
-                  <div id="row-agy2-argon-5h" class="quota-window-row" style="display: none;">
-                    <div class="window-info">
-                      <span class="window-name">5Hours</span>
-                      <span id="label-agy2-argon-5h" class="window-val">--% remaining</span>
-                    </div>
-                    <p id="reset-agy2-argon-5h" class="window-countdown">· Waiting for quota</p>
-                    <div class="progress-track"><div id="bar-agy2-argon-5h" class="progress-fill gemini" style="width: 0%;"></div></div>
-                    <p id="tokens-agy2-argon-5h" class="window-tokens"></p>
-                  </div>
-                  <div class="quota-window-row">
-                    <div class="window-info">
-                      <span class="window-name">Weekly</span>
-                      <span id="label-agy2-argon-weekly" class="window-val">--% remaining</span>
-                    </div>
-                    <p id="reset-agy2-argon-weekly" class="window-countdown">· Waiting for quota</p>
-                    <div class="progress-track"><div id="bar-agy2-argon-weekly" class="progress-fill gemini" style="width: 0%;"></div></div>
-                    <p id="tokens-agy2-argon-weekly" class="window-tokens"></p>
                   </div>
                 </div>
 
@@ -837,6 +785,16 @@
                   <span class="slider round"></span>
                 </label>
               </div>
+              <div class="setting-item flex-between">
+                <div>
+                  <span class="setting-label">앱 자동 업데이트</span>
+                  <p id="setting-update-status" class="muted">GitHub Releases를 통해 최신 버전을 자동으로 확인합니다.</p>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;min-width:0;max-width:100%;">
+                  <button id="setting-update-check-btn" class="button secondary compact-btn" type="button">업데이트 확인</button>
+                  <button id="setting-update-install-btn" class="button compact-btn" type="button" hidden>지금 업데이트</button>
+                </div>
+              </div>
             </div>
 
             <div class="card settings-card liquid-card ai-ops-manager-card" aria-labelledby="ai-ops-manager-title">
@@ -1127,7 +1085,7 @@
 
       <footer class="statusbar">
         <span id="status" class="muted">브로커 상태를 확인하는 중…</span>
-        <span id="footer-version-theme">Integrated Power v0.17.0 · Smoked Titanium Liquid Glass</span>
+        <span id="footer-version-theme">Integrated Power v0.17.1 · Smoked Titanium Liquid Glass</span>
       </footer>
     </div>
     <script type="module" src="/src/main.js"></script>

@@ -1,7 +1,7 @@
 {
   "name": "integrated-power-control-center",
   "private": true,
-  "version": "0.17.0",
+  "version": "0.17.1",
   "scripts": {
     "dev": "node ./scripts/dev.js",
     "build": "node ./scripts/build-ui.js",

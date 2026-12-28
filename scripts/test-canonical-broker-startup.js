@@ -147,7 +147,38 @@ async function main() {
     await stop(mcp);
   }
 
-  process.stdout.write(JSON.stringify({ port, taskId: task.id, canonicalLedger: path.join(stateRoot, "broker", "events.enc.jsonl"), httpRestartContinuity: true, mcpStarted: true, mcpHttpAutoStarted: true, mcpHealthVersion: expectedBrokerVersion }));
+  // Regression: launcher must never silently attach to a legacy 0.9.1 broker missing schemaVersion/capabilities
+  const { probeBrokerHealth, isCompatibleBrokerHealth } = require(path.join(isolated, "scripts", "canonical-broker-state.js"));
+  const legacyPort = await freePort();
+  const legacyServer = http.createServer((req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, service: "integrated-power-broker" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => legacyServer.listen(legacyPort, "127.0.0.1", resolve));
+  try {
+    const legacyHealth = await probeBrokerHealth(legacyPort);
+    assert.equal(legacyHealth?.service, "integrated-power-broker");
+    assert.equal(isCompatibleBrokerHealth(legacyHealth, { minSchemaVersion: 2, minBrokerVersion: expectedBrokerVersion }), false, "legacy health without schemaVersion must be rejected");
+    const legacyCheck = spawn(process.execPath, [path.join(isolated, "broker-server.js")], {
+      cwd: temp,
+      env: { ...env, INTEGRATED_POWER_BROKER_PORT: String(legacyPort) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let legacyStderr = "";
+    legacyCheck.stderr.setEncoding("utf8").on("data", (chunk) => { legacyStderr += chunk; });
+    const legacyExitCode = await new Promise((resolve) => legacyCheck.once("exit", resolve));
+    assert.equal(legacyExitCode, 2, "broker-server must exit 2 instead of silently attaching to legacy broker");
+    assert.ok(legacyStderr.includes('"incompatibleLegacyBroker":true') && legacyStderr.includes('"attached":false'), `expected incompatibleLegacyBroker report, got: ${legacyStderr}`);
+  } finally {
+    await new Promise((resolve) => legacyServer.close(resolve));
+  }
+
+  process.stdout.write(JSON.stringify({ port, taskId: task.id, canonicalLedger: path.join(stateRoot, "broker", "events.enc.jsonl"), httpRestartContinuity: true, mcpStarted: true, mcpHttpAutoStarted: true, mcpHealthVersion: expectedBrokerVersion, legacyBrokerRejected: true }));
 }
 
 function freePort() {

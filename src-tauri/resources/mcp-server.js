@@ -15,7 +15,7 @@ const brokerPackage = resolveBrokerPackage({
   sourcePath: process.env.INTEGRATED_POWER_BROKER_SOURCE,
   packagePath: process.env.INTEGRATED_POWER_BROKER_PACKAGE || bundledModule,
 });
-const { prepareCanonicalBrokerLedger, configureBrokerAssets, probeBroker, isAddressInUse } = require("./scripts/canonical-broker-state.js");
+const { prepareCanonicalBrokerLedger, configureBrokerAssets, probeBroker, probeBrokerHealth, isCompatibleBrokerHealth, isAddressInUse } = require("./scripts/canonical-broker-state.js");
 configureBrokerAssets(brokerPackage, process.env);
 const { IntegratedPowerBroker, createFirstWaveAdapters, startBrokerServer, startMcpStdioServer } = require(brokerPackage.entrypointPath);
 const stateRoot = process.env.INTEGRATED_POWER_STATE_ROOT || process.env.INTEGRATED_POWER_STATE_DIR || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share"), "IntegratedPower", "state");
@@ -53,12 +53,29 @@ fs.mkdirSync(stateRoot, { recursive: true });
   if (process.env.INTEGRATED_POWER_MCP_AUTOSTART_HTTP !== "0") {
     const rawPort = Number.parseInt(process.env.INTEGRATED_POWER_BROKER_PORT || "37241", 10);
     const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 37241;
-    if (!(await probeBroker(port))) {
+    const expectedCompatibility = {
+      minSchemaVersion: brokerPackage.manifest?.schemaVersion || 2,
+      minBrokerVersion: brokerPackage.manifest?.brokerVersion,
+    };
+    const existingHealth = await probeBrokerHealth(port);
+    if (existingHealth) {
+      if (!isCompatibleBrokerHealth(existingHealth, expectedCompatibility)) {
+        console.error("[integrated-power-mcp] Incompatible legacy broker detected on port", port, JSON.stringify({
+          runningVersion: existingHealth.brokerVersion || "legacy",
+          runningSchemaVersion: existingHealth.schemaVersion ?? 0,
+          expectedVersion: expectedCompatibility.minBrokerVersion || "unknown",
+          expectedSchemaVersion: expectedCompatibility.minSchemaVersion,
+        }));
+      }
+    } else {
       try {
         httpServer = await startBrokerServer(broker, port, { stateRoot, staticDir: path.join(__dirname, "dist"), onRestartRequested });
       } catch (error) {
-        if (!isAddressInUse(error) || !(await probeBroker(port))) {
+        const racedHealth = isAddressInUse(error) ? await probeBrokerHealth(port) : null;
+        if (!racedHealth) {
           console.error("[integrated-power-mcp] HTTP broker autostart failed:", error);
+        } else if (!isCompatibleBrokerHealth(racedHealth, expectedCompatibility)) {
+          console.error("[integrated-power-mcp] Incompatible legacy broker detected on port", port);
         }
       }
     }

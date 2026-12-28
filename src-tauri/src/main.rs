@@ -8,7 +8,8 @@ use std::process::{Child, Command};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
+use tauri_plugin_updater::UpdaterExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -20,7 +21,8 @@ struct PositionFile(PathBuf);
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![manage_ai_ops, restart_broker])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![manage_ai_ops, restart_broker, check_for_update, install_update])
         .manage(BrokerProcess(Mutex::new(None)))
         .setup(|app| {
             let _ = spawn_broker_process(&app.handle());
@@ -32,22 +34,28 @@ fn main() {
                 show_and_restore_window(app.handle(), &window);
             }
 
-            let show = MenuItem::with_id(app, "show", "Show Integrated Power", true, None::<&str>)?;
-            let exit = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &exit])?;
-            TrayIconBuilder::new()
+            let toggle = MenuItem::with_id(app, "toggle", "관제 센터 열기 / 숨기기", true, None::<&str>)?;
+            let open_browser = MenuItem::with_id(app, "open_browser", "브라우저로 열기 (127.0.0.1:37241)", true, None::<&str>)?;
+            let check_update = MenuItem::with_id(app, "check_update", "업데이트 확인", true, None::<&str>)?;
+            let exit = MenuItem::with_id(app, "exit", "종료", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&toggle, &open_browser, &check_update, &exit])?;
+            let tooltip = format!("Integrated Power Control Center v{}", app.package_info().version);
+            TrayIconBuilder::with_id("ipcc-tray")
                 .menu(&menu)
-                .tooltip("Integrated Power")
+                .tooltip(tooltip)
                 .icon(
                     app.default_window_icon()
                         .cloned()
                         .expect("window icon is required"),
                 )
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
+                    "toggle" => toggle_window(app),
+                    "open_browser" => open_control_center_in_browser(),
+                    "check_update" => {
                         if let Some(window) = app.get_webview_window("main") {
                             show_and_restore_window(app, &window);
                         }
+                        let _ = app.emit("ipcc-open-settings-update", "");
                     }
                     "exit" => app.exit(0),
                     _ => {}
@@ -63,6 +71,24 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            let bg_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                let _ = tauri::async_runtime::block_on(async move {
+                    if let Ok(updater) = bg_handle.updater() {
+                        if let Ok(Some(update)) = updater.check().await {
+                            if let Some(tray) = bg_handle.tray_by_id("ipcc-tray") {
+                                let _ = tray.set_tooltip(Some(format!(
+                                    "Integrated Power (새 버전 v{} 사용 가능)",
+                                    update.version
+                                )));
+                            }
+                            let _ = bg_handle.emit("ipcc-update-available", update.version);
+                        }
+                    }
+                });
+            });
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -82,6 +108,76 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Integrated Power control center");
+}
+
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn open_control_center_in_browser() {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", "http://127.0.0.1:37241"]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg("http://127.0.0.1:37241").spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("xdg-open").arg("http://127.0.0.1:37241").spawn();
+    }
+}
+
+#[tauri::command]
+async fn check_for_update(app: AppHandle) -> Result<String, String> {
+    let current = app.package_info().version.to_string();
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await.map_err(|e| e.to_string())? {
+        Some(update) => {
+            let date = update.date.as_ref().map(|d| d.to_string()).unwrap_or_default();
+            let body = update.body.unwrap_or_default();
+            Ok(format!(
+                "{{\"available\":true,\"currentVersion\":\"{}\",\"version\":\"{}\",\"date\":\"{}\",\"body\":\"{}\"}}",
+                json_escape(&current),
+                json_escape(&update.version),
+                json_escape(&date),
+                json_escape(&body)
+            ))
+        }
+        None => Ok(format!(
+            "{{\"available\":false,\"currentVersion\":\"{}\"}}",
+            json_escape(&current)
+        )),
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<String, String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    if let Some(update) = updater.check().await.map_err(|e| e.to_string())? {
+        update
+            .download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(|e| e.to_string())?;
+        app.restart();
+    }
+    Ok("{\"updated\":false}".to_string())
 }
 
 #[tauri::command]

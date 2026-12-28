@@ -14,7 +14,7 @@ const brokerPackage = resolveBrokerPackage({
   sourcePath: process.env.INTEGRATED_POWER_BROKER_SOURCE,
   packagePath: process.env.INTEGRATED_POWER_BROKER_PACKAGE || bundledModule,
 });
-const { prepareCanonicalBrokerLedger, configureBrokerAssets, probeBroker, isAddressInUse } = require("./scripts/canonical-broker-state.js");
+const { prepareCanonicalBrokerLedger, configureBrokerAssets, probeBroker, probeBrokerHealth, isCompatibleBrokerHealth, isAddressInUse } = require("./scripts/canonical-broker-state.js");
 configureBrokerAssets(brokerPackage, process.env);
 const { IntegratedPowerBroker, createFirstWaveAdapters, startBrokerServer } = require(brokerPackage.entrypointPath);
 
@@ -30,8 +30,36 @@ const port = Number.parseInt(process.env.INTEGRATED_POWER_BROKER_PORT || "37241"
   if (Number.isFinite(rawDelay) && rawDelay > 0) {
     await new Promise((resolve) => setTimeout(resolve, Math.min(5000, rawDelay)));
   }
-  if (await probeBroker(port)) {
-    console.log(JSON.stringify({ service: "integrated-power-broker", port, bind: "127.0.0.1", attached: true }));
+  const expectedCompatibility = {
+    minSchemaVersion: brokerPackage.manifest?.schemaVersion || 2,
+    minBrokerVersion: brokerPackage.manifest?.brokerVersion,
+  };
+  const reportExistingHealth = (existingHealth) => {
+    if (isCompatibleBrokerHealth(existingHealth, expectedCompatibility)) {
+      console.log(JSON.stringify({ service: "integrated-power-broker", port, bind: "127.0.0.1", attached: true, brokerVersion: existingHealth.brokerVersion, schemaVersion: existingHealth.schemaVersion }));
+      return true;
+    }
+    const mismatch = {
+      service: "integrated-power-broker",
+      port,
+      bind: "127.0.0.1",
+      attached: false,
+      incompatibleLegacyBroker: true,
+      runningVersion: existingHealth.brokerVersion || "legacy",
+      runningSchemaVersion: existingHealth.schemaVersion ?? 0,
+      expectedVersion: expectedCompatibility.minBrokerVersion || "unknown",
+      expectedSchemaVersion: expectedCompatibility.minSchemaVersion,
+    };
+    console.error(JSON.stringify(mismatch));
+    try {
+      fs.appendFileSync(path.join(stateRoot, "broker.log"), `[${new Date().toISOString()}] [BROKER] Refused silent attach to incompatible legacy broker: ${JSON.stringify(mismatch)}\n`);
+    } catch { /* ignore log errors */ }
+    process.exitCode = 2;
+    return false;
+  };
+  const existingHealth = await probeBrokerHealth(port);
+  if (existingHealth) {
+    reportExistingHealth(existingHealth);
     return;
   }
   const { ledger } = await prepareCanonicalBrokerLedger(brokerPackage, stateRoot);
@@ -53,8 +81,9 @@ const port = Number.parseInt(process.env.INTEGRATED_POWER_BROKER_PORT || "37241"
   try {
     server = await startBrokerServer(broker, Number.isFinite(port) && port > 0 ? port : 37241, { stateRoot, staticDir: path.join(__dirname, "dist"), onRestartRequested });
   } catch (error) {
-    if (!isAddressInUse(error) || !(await probeBroker(port))) throw error;
-    console.log(JSON.stringify({ service: "integrated-power-broker", port, bind: "127.0.0.1", attached: true }));
+    const racedHealth = isAddressInUse(error) ? await probeBrokerHealth(port) : null;
+    if (!racedHealth) throw error;
+    reportExistingHealth(racedHealth);
     return;
   }
   console.log(JSON.stringify({ service: "integrated-power-broker", port: server.port, bind: "127.0.0.1", stateRoot }));

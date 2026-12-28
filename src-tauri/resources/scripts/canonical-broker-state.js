@@ -86,24 +86,67 @@ function configureBrokerAssets(brokerPackage, env) {
   if (fs.existsSync(localScripts) && fs.statSync(localScripts).isDirectory()) env.INTEGRATED_POWER_LOCAL_SCRIPTS = localScripts;
 }
 
-function probeBroker(port) {
+function compareSemver(a, b) {
+  const parse = (value) => {
+    if (typeof value !== "string") return null;
+    const match = value.trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+  };
+  const left = parse(a);
+  const right = parse(b);
+  if (!left || !right) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+function probeBrokerHealth(port) {
   return new Promise((resolve) => {
     const request = http.get({ host: "127.0.0.1", port, path: "/health", timeout: 500 }, (response) => {
       let body = "";
       response.setEncoding("utf8");
       response.on("data", (chunk) => { body += chunk; });
       response.on("end", () => {
-        try { resolve(response.statusCode === 200 && JSON.parse(body).service === "integrated-power-broker"); }
-        catch { resolve(false); }
+        try {
+          if (response.statusCode !== 200) return resolve(null);
+          const parsed = JSON.parse(body);
+          resolve(parsed && parsed.service === "integrated-power-broker" ? parsed : null);
+        } catch {
+          resolve(null);
+        }
       });
     });
-    request.on("error", () => resolve(false));
-    request.on("timeout", () => { request.destroy(); resolve(false); });
+    request.on("error", () => resolve(null));
+    request.on("timeout", () => { request.destroy(); resolve(null); });
   });
+}
+
+function isCompatibleBrokerHealth(health, expected = {}) {
+  if (!health || health.service !== "integrated-power-broker") return false;
+  const minSchema = expected.minSchemaVersion ?? 2;
+  if (typeof health.schemaVersion !== "number" || health.schemaVersion < minSchema) return false;
+  if (expected.minBrokerVersion) {
+    if (typeof health.brokerVersion !== "string") return false;
+    const cmp = compareSemver(health.brokerVersion, expected.minBrokerVersion);
+    if (cmp === null || cmp < 0) return false;
+  }
+  const requiredCaps = expected.requiredCapabilities ?? ["tokens.read", "quota.settings.read"];
+  if (!Array.isArray(health.capabilities)) return false;
+  return requiredCaps.every((cap) => health.capabilities.includes(cap));
+}
+
+async function probeBroker(port, options = {}) {
+  const health = await probeBrokerHealth(port);
+  if (!health) return false;
+  if (options && options.requireCompatible) {
+    return isCompatibleBrokerHealth(health, options);
+  }
+  return true;
 }
 
 function isAddressInUse(error) {
   return Boolean(error && typeof error === "object" && error.code === "EADDRINUSE");
 }
 
-module.exports = { prepareCanonicalBrokerLedger, knownIdeGlobalStorageRoots, configureBrokerAssets, probeBroker, isAddressInUse };
+module.exports = { prepareCanonicalBrokerLedger, knownIdeGlobalStorageRoots, configureBrokerAssets, probeBroker, probeBrokerHealth, isCompatibleBrokerHealth, isAddressInUse };

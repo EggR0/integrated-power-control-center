@@ -23,6 +23,7 @@ import {
 } from "@shared/quota";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { classifyCollectionResponse } from "./api-read-state.mjs";
 import {
   renderEcosystemMatrixHtml,
@@ -41,7 +42,7 @@ const API = "http://127.0.0.1:" + BROKER_PORT;
 // ?broker= override in dev) so the label never lies about which process is up.
 {
   const _footer = document.getElementById("broker-footer");
-  if (_footer) _footer.textContent = `v0.17.0 · loopback ${BROKER_PORT}`;
+  if (_footer) _footer.textContent = `v0.17.1 · loopback ${BROKER_PORT}`;
   // Every endpoint label in the settings tab reflects the actual broker port
   // (BROKER_PORT), so dev ?broker=<port> runs never show a stale 37241 URL.
   const _setEndpoint = (id, value) => {
@@ -267,9 +268,9 @@ function applyTheme(themeName) {
   const footerTheme = $("footer-version-theme");
   if (footerTheme) {
     const themeLabels = {
-      titanium: "Integrated Power v0.17.0 · Smoked Titanium Liquid Glass",
-      pearl: "Integrated Power v0.17.0 · Pearl White Liquid Glass",
-      cashmere: "Integrated Power v0.17.0 · Warm Cashmere Stone",
+      titanium: "Integrated Power v0.17.1 · Smoked Titanium Liquid Glass",
+      pearl: "Integrated Power v0.17.1 · Pearl White Liquid Glass",
+      cashmere: "Integrated Power v0.17.1 · Warm Cashmere Stone",
     };
     footerTheme.textContent = themeLabels[chosen] || themeLabels.titanium;
   }
@@ -986,28 +987,7 @@ function renderAccountCard(acc, grid, anchorEl, ideEmail = "", agy2Email = "") {
     geminiWeeklyRow.dataset.rowId = "gemini-weekly";
     geminiBlock.append(gemini5hRow, geminiWeeklyRow);
 
-    // 2. Argon block
-    const argonBlock = document.createElement("div");
-    argonBlock.className = "model-block";
-    argonBlock.dataset.modelGroup = "argon";
-    argonBlock.style.marginTop = "14px";
-    argonBlock.style.paddingTop = "14px";
-    argonBlock.style.borderTop = "1px solid var(--glass-border-subtle)";
-    const argonTitleRow = document.createElement("div");
-    argonTitleRow.className = "model-name-row";
-    const argonH4 = document.createElement("h4");
-    argonH4.textContent = "Gemini 4 Argon";
-    const argonPrewarmBtn = createPrewarmButton("argon", "argon-weekly");
-    argonTitleRow.append(argonH4, argonPrewarmBtn);
-    argonBlock.appendChild(argonTitleRow);
-
-    const argon5hRow = createQuotaRowSkeleton("5Hours", "argon", "argon-5h", false);
-    argon5hRow.dataset.rowId = "argon-5h";
-    const argonWeeklyRow = createQuotaRowSkeleton("Weekly", "argon", "argon-weekly", false);
-    argonWeeklyRow.dataset.rowId = "argon-weekly";
-    argonBlock.append(argon5hRow, argonWeeklyRow);
-
-    // 3. Claude block
+    // 2. Claude block
     const claudeBlock = document.createElement("div");
     claudeBlock.className = "model-block";
     claudeBlock.dataset.modelGroup = "opus";
@@ -1028,7 +1008,7 @@ function renderAccountCard(acc, grid, anchorEl, ideEmail = "", agy2Email = "") {
     claudeWeeklyRow.dataset.rowId = "opus-weekly";
     claudeBlock.append(claude5hRow, claudeWeeklyRow);
 
-    models.append(geminiBlock, argonBlock, claudeBlock);
+    models.append(geminiBlock, claudeBlock);
     card.append(header, models);
 
     if (anchorEl) {
@@ -1049,11 +1029,6 @@ function syncModelBlockVisibility(cardEl, windows) {
       key: "gemini",
       label: "Gemini",
       available: !windows["gemini-5h"]?.unavailable || !windows["gemini-weekly"]?.unavailable,
-    },
-    {
-      key: "argon",
-      label: "Argon 4",
-      available: !windows["argon-5h"]?.unavailable || !windows["argon-weekly"]?.unavailable,
     },
     {
       key: "opus",
@@ -1105,8 +1080,6 @@ function updateAccountCardData(card, acc, ideEmail = "", agy2Email = "") {
   const windows = {
     "gemini-5h": buildTokenMetric("5Hours", accTs, "antigravity", "Gemini 5Hours", "antigravityWeekly"),
     "gemini-weekly": buildTokenMetric("Weekly", accTs, "antigravityWeekly", "Gemini Weekly"),
-    "argon-5h": buildTokenMetric("5Hours", accTs, "argon", "Argon 4 5Hours", "argonWeekly"),
-    "argon-weekly": buildTokenMetric("Weekly", accTs, "argonWeekly", "Argon 4 Weekly"),
     "opus-5h": buildTokenMetric("5Hours", accTs, "opus", "Claude 5Hours", "opusWeekly"),
     "opus-weekly": buildTokenMetric("Weekly", accTs, "opusWeekly", "Claude Weekly"),
   };
@@ -1115,9 +1088,6 @@ function updateAccountCardData(card, acc, ideEmail = "", agy2Email = "") {
   for (const [id, m] of Object.entries(windows)) {
     const row = card.querySelector(`[data-row-id="${id}"]`);
     if (!row) continue;
-    if (id === "argon-5h") {
-      row.style.display = m.unavailable ? "none" : "";
-    }
     const valEl = row.querySelector(".window-val");
     if (valEl) {
       valEl.textContent = m.unavailable
@@ -1195,16 +1165,10 @@ function updateProviderMetrics(prefix, accTs, email, cardEl) {
   const windows = {
     "gemini-5h": buildTokenMetric("5Hours", accTs, "antigravity", "Gemini 5Hours", "antigravityWeekly"),
     "gemini-weekly": buildTokenMetric("Weekly", accTs, "antigravityWeekly", "Gemini Weekly"),
-    "argon-5h": buildTokenMetric("5Hours", accTs, "argon", "Argon 4 5Hours", "argonWeekly"),
-    "argon-weekly": buildTokenMetric("Weekly", accTs, "argonWeekly", "Argon 4 Weekly"),
     "opus-5h": buildTokenMetric("5Hours", accTs, "opus", "Claude 5Hours", "opusWeekly"),
     "opus-weekly": buildTokenMetric("Weekly", accTs, "opusWeekly", "Claude Weekly"),
   };
   const noDataText = state.tokenStatusError ? "쿼터 갱신 실패" : "쿼터 대기 중";
-  const argon5hRow = $(prefix ? `row-${prefix}-argon-5h` : "row-argon-5h");
-  if (argon5hRow) {
-    argon5hRow.style.display = windows["argon-5h"].unavailable ? "none" : "";
-  }
   for (const [id, m] of Object.entries(windows)) {
     const elId = prefix ? `${prefix}-${id}` : id;
     const label = $(`label-${elId}`);
@@ -3508,6 +3472,62 @@ function bindEvents() {
     };
   }
 
+  const updateStatusEl = $("setting-update-status");
+  const updateCheckBtn = $("setting-update-check-btn");
+  const updateInstallBtn = $("setting-update-install-btn");
+  const runUpdateCheck = async () => {
+    if (!isTauriShell() || !updateCheckBtn) return;
+    updateCheckBtn.disabled = true;
+    if (updateStatusEl) updateStatusEl.textContent = "최신 버전을 확인하는 중…";
+    try {
+      const raw = await invoke("check_for_update");
+      const info = JSON.parse(raw);
+      if (info.available) {
+        if (updateStatusEl) updateStatusEl.textContent = `새 버전 v${info.version} 사용 가능 (현재 v${info.currentVersion})`;
+        if (updateInstallBtn) updateInstallBtn.hidden = false;
+      } else {
+        if (updateStatusEl) updateStatusEl.textContent = `최신 버전(v${info.currentVersion})을 사용 중입니다.`;
+        if (updateInstallBtn) updateInstallBtn.hidden = true;
+      }
+    } catch (err) {
+      if (updateStatusEl) updateStatusEl.textContent = `업데이트 확인 실패: ${err?.message || err}`;
+    } finally {
+      updateCheckBtn.disabled = false;
+    }
+  };
+  if (updateCheckBtn) {
+    if (!isTauriShell()) {
+      updateCheckBtn.disabled = true;
+      if (updateStatusEl) updateStatusEl.textContent = "자동 업데이트는 Windows 설치 앱에서 지원됩니다.";
+    } else {
+      updateCheckBtn.onclick = () => { void runUpdateCheck(); };
+      if (updateInstallBtn) {
+        updateInstallBtn.onclick = async () => {
+          updateInstallBtn.disabled = true;
+          if (updateStatusEl) updateStatusEl.textContent = "업데이트 다운로드 및 설치 중…";
+          try {
+            await invoke("install_update");
+          } catch (err) {
+            if (updateStatusEl) updateStatusEl.textContent = `업데이트 설치 실패: ${err?.message || err}`;
+            updateInstallBtn.disabled = false;
+          }
+        };
+      }
+      void listen("ipcc-update-available", (event) => {
+        const ver = event?.payload ? String(event.payload) : "";
+        if (ver) {
+          if (updateStatusEl) updateStatusEl.textContent = `새 버전 v${ver} 업데이트가 준비되었습니다.`;
+          if (updateInstallBtn) updateInstallBtn.hidden = false;
+          showToast(`새 버전 v${ver} 업데이트가 있습니다. 설정에서 바로 설치할 수 있습니다.`);
+        }
+      }).catch(() => {});
+      void listen("ipcc-open-settings-update", () => {
+        switchTab("settings");
+        void runUpdateCheck();
+      }).catch(() => {});
+    }
+  }
+
   const extErr = $("ext-error");
   const extAdd = $("ext-add");
   const readForm = () => ({
@@ -5052,3 +5072,16 @@ pollTimer = setInterval(refresh, state.pollInterval);
 setInterval(() => {
   void pollExternalProviders().catch(() => {});
 }, 5000);
+
+const FOCUS_REFRESH_MIN_MS = 5000;
+let lastFocusRefreshAt = 0;
+const triggerFocusRefresh = () => {
+  const now = Date.now();
+  if (now - lastFocusRefreshAt < FOCUS_REFRESH_MIN_MS) return;
+  lastFocusRefreshAt = now;
+  void refresh();
+};
+window.addEventListener("focus", triggerFocusRefresh);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") triggerFocusRefresh();
+});

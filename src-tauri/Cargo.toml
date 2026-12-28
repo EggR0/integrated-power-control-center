@@ -1,6 +1,6 @@
 [package]
 name = "integrated-power-control-center"
-version = "0.17.0"
+version = "0.17.1"
 description = "Integrated Power local control center"
 authors = ["EggR"]
 edition = "2021"
@@ -10,6 +10,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-updater = "2"
+serde_json = "1"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

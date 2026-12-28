@@ -4,7 +4,7 @@ IPCC는 IDE 없이 실행할 수 있는 Tauri 관제 앱입니다. 제공자별 
 
 ## 설치와 실행
 
-1. [IPCC v0.16.0 릴리스](https://github.com/EggR0/integrated-power-control-center/releases/tag/v0.16.0)에서 Windows x64 `-setup.exe`를 받아 실행합니다.
+1. [IPCC v0.17.1 릴리스](https://github.com/EggR0/integrated-power-control-center/releases/tag/v0.17.1)에서 Windows x64 `-setup.exe`를 받아 실행합니다.
 2. **Integrated Power Control Center**를 엽니다. 설치 파일에는 브로커와 브로커용 Node 런타임이 포함됩니다. 기본 브로커 주소는 `127.0.0.1:37241`입니다.
 3. 쿼터 화면에서 제공자가 보고한 5시간·주간 잔여량과 리셋 시간을 확인합니다. prewarm 메시지에는 대상 한도와 브로커의 타이머 확인 결과가 표시됩니다.
 4. 작업 큐와 승인 화면에서 작업을 관리합니다. Codex·Agy 실행은 해당 CLI와 로그인이 필요하며, 로컬 모델은 Ollama 또는 vLLM에 연결합니다.
@@ -17,7 +17,7 @@ IPCC는 IDE 없이 실행할 수 있는 Tauri 관제 앱입니다. 제공자별 
 
 ## 개발 및 패키징
 
-Node.js 22.13 이상, npm, Rust stable, 플랫폼별 Tauri 빌드 도구가 필요합니다. Windows에는 C++ Build Tools와 Windows SDK를 설치합니다. [동일 버전 IP 소스](https://github.com/EggR0/integrated-power/tree/v0.16.0)의 `packages/vscode-extension`에서 의존성을 설치하고 `npm run compile`로 브로커를 빌드합니다.
+Node.js 22.13 이상, npm, Rust stable, 플랫폼별 Tauri 빌드 도구가 필요합니다. Windows에는 C++ Build Tools와 Windows SDK를 설치합니다. [동일 버전 IP 소스](https://github.com/EggR0/integrated-power/tree/v0.17.1)의 `packages/vscode-extension`에서 의존성을 설치하고 `npm run compile`로 브로커를 빌드합니다.
 
 이 저장소에서 `INTEGRATED_POWER_BROKER_PACKAGE`에 빌드된 `packages/vscode-extension/out/broker`의 절대 경로를 설정한 뒤 실행합니다.
 
